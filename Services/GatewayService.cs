@@ -31,6 +31,7 @@ public class ChamberContext
     public DateTime? StartTime { get; set; }
     public DateTime? EndTime { get; set; }
     public double CurrentVacuum { get; set; }
+    public bool MeasureCommandSent { get; set; } // 防止重复发送测量指令
 
     public void Reset()
     {
@@ -39,6 +40,7 @@ public class ChamberContext
         EndTime = null;
         Result = TestResult.None;
         FailReason = "None";
+        MeasureCommandSent = false;
     }
 }
 
@@ -149,6 +151,7 @@ public class GatewayService : IDisposable
                     return "FAIL  忙碌\r\n";
 
                 chamber.Reset();
+                chamber.MeasureCommandSent = false;
                 chamber.OperationState = ChamberOperationState.Measuring;
                 chamber.StartTime = DateTime.Now;
 
@@ -188,6 +191,7 @@ public class GatewayService : IDisposable
                     return "FAIL\r\n";
 
                 chamber.Reset();
+                chamber.MeasureCommandSent = false;
                 chamber.OperationState = ChamberOperationState.Calibrating;
                 chamber.StartTime = DateTime.Now;
 
@@ -316,6 +320,20 @@ public class GatewayService : IDisposable
     }
 
     /// <summary>
+    /// 关闭所有阀门（紧急停止用）
+    /// </summary>
+    public void CloseAllValves()
+    {
+        lock (_lock)
+        {
+            _currentRelay1_8 = 0x00;
+            _currentRelay9_14 = 0x00;
+            _hardwareService.SendControl(_currentRelay9_14, _currentRelay1_8, 0x00, 0x00);
+            Log("紧急关闭所有阀门");
+        }
+    }
+
+    /// <summary>
     /// 触发真空报警
     /// </summary>
     public void TriggerVacuumAlarm(int chamberId)
@@ -331,6 +349,7 @@ public class GatewayService : IDisposable
                 chamber.EndTime = DateTime.Now;
                 chamber.Result = TestResult.Fail;
                 chamber.FailReason = "VacuumError";
+                chamber.MeasureCommandSent = false;
 
                 _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, "VacuumError"), null);
                 _syncContext?.Post(_ => OnOperationCompleted?.Invoke(chamberId, TestResult.Fail, "VacuumError"), null);
@@ -355,6 +374,7 @@ public class GatewayService : IDisposable
                 chamber.EndTime = DateTime.Now;
                 chamber.Result = TestResult.NG;
                 chamber.FailReason = "V2NG";
+                chamber.MeasureCommandSent = false;
 
                 _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, "V2NG"), null);
                 _syncContext?.Post(_ => OnOperationCompleted?.Invoke(chamberId, TestResult.NG, "V2NG"), null);
@@ -395,6 +415,7 @@ public class GatewayService : IDisposable
             chamber.EndTime = DateTime.Now;
             chamber.Result = result;
             chamber.FailReason = failReason;
+            chamber.MeasureCommandSent = false;
 
             _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, result.ToString()), null);
             _syncContext?.Post(_ => OnOperationCompleted?.Invoke(chamberId, result, failReason), null);
@@ -467,12 +488,22 @@ public class GatewayService : IDisposable
                 // 真空度低于阈值（绝对值更小），达到抽真空目标
                 if (pressure < VacuumThreshold)
                 {
-                    // 关闭阀门
-                    CloseValves(chamber.ChamberId);
-                    Log($"腔体{chamber.ChamberId}: 真空度 {pressure:E1} mbar 已达到阈值 {VacuumThreshold:E1} mbar，关闭阀门，发送Measure");
+                    if (!chamber.MeasureCommandSent)
+                    {
+                        // 标记已发送，防止重复
+                        chamber.MeasureCommandSent = true;
 
-                    // 通知UI发送TCP指令
-                    _syncContext?.Post(_ => OnVacuumReached?.Invoke(chamber.ChamberId), null);
+                        // 关闭阀门
+                        CloseValves(chamber.ChamberId);
+                        Log($"腔体{chamber.ChamberId}: 真空度 {pressure:E1} mbar 已达到阈值，关闭阀门，触发Measure");
+
+                        // 通知UI发送TCP指令
+                        _syncContext?.Post(_ => OnVacuumReached?.Invoke(chamber.ChamberId), null);
+                    }
+                    else
+                    {
+                        Log($"腔体{chamber.ChamberId}: 真空度已达到阈值，但MeasureCommandSent=true，跳过");
+                    }
                 }
             }
             else if (chamber.OperationState == ChamberOperationState.Calibrating)
@@ -607,6 +638,7 @@ public class GatewayService : IDisposable
                 chamber.EndTime = DateTime.Now;
                 chamber.Result = TestResult.NG;
                 chamber.FailReason = "用户停止";
+                chamber.MeasureCommandSent = false;
                 
                 _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, "Stopped"), null);
                 _syncContext?.Post(_ => OnOperationCompleted?.Invoke(chamberId, TestResult.NG, "用户停止"), null);
