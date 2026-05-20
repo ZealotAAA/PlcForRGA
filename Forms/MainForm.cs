@@ -47,7 +47,6 @@ public class MainForm : Form
     // 控件 - 腔体控制
     private ComboBox _cmbChamberSelect = null!;
     private TextBox _txtVacuumThreshold = null!;
-    private Button _btnVacuumAlarm = null!;
     private Button _btnV2NGAlarm = null!;
     private Button _btnComplete = null!;
     private Button _btnMeasureStart = null!;
@@ -75,6 +74,7 @@ public class MainForm : Form
     private bool _waitingForMeasureResponse = false; // 等待测量响应
     private bool _waitingForCalibrationResponse = false; // 等待校准响应
     private bool _waitingForDeviceStatusResult = false; // MeasEnd后等待Device,Status结果
+    private bool _waitingForCalibrationStatusResult = false; // CaliEnd后等待Device,Status结果
     private string _currentOperationType = ""; // 当前操作类型：Measure 或 Cali
     private int _pendingChamberId = 0; // 等待 Standby 后待发送的腔体号
     private string _pendingCommand = ""; // 等待 Standby 后待发送的命令
@@ -86,6 +86,19 @@ public class MainForm : Form
     private CancellationTokenSource? _ventingCts; // 放气流程取消令牌
     private bool _waitingForStopResponse = false; // 等待Stop指令响应
     private bool _waitingForCalibrationStopResponse = false; // 等待校准Stop指令响应
+    private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
+
+    // 循环测试相关
+    private Button _btnCycleTest = null!;
+    private Button _btnCycleSingleTest = null!; // 循环单测按钮
+    private bool _isSingleCycleRunning = false; // 循环单测是否运行中
+    private CancellationTokenSource? _singleCycleCts; // 循环单测取消令牌
+    private int _singleCycleCount = 0; // 循环单测次数
+    private Label _lblCycleTestStatus = null!;
+    private bool _isCycleTestRunning = false; // 循环测试是否运行中
+    private int _currentCycleChamber = 1; // 当前循环测试的腔体号
+    private int _cycleTestCount = 0; // 循环测试总次数
+    private CancellationTokenSource? _cycleTestCts; // 循环测试取消令牌
 
     public MainForm()
     {
@@ -304,10 +317,10 @@ public class MainForm : Form
         };
 
         // 腔体控制
-        var chamberLabel = new Label { Text = "腔体", Top = 100, Left = 15, Width = 50 };
+        var chamberLabel = new Label { Text = "腔体", Top = 90, Left = 15, Width = 50 };
         _cmbChamberSelect = new ComboBox
         {
-            Top = 97,
+            Top = 87,
             Left = 65,
             Width = 100,
             DropDownStyle = ComboBoxStyle.DropDownList,
@@ -316,23 +329,11 @@ public class MainForm : Form
         for (int i = 1; i <= 16; i++) _cmbChamberSelect.Items.Add($"腔体 {i}");
         _cmbChamberSelect.SelectedIndex = 0;
 
-        _btnVacuumAlarm = new Button
-        {
-            Text = "抽真空",
-            Top = 95,
-            Left = 190,
-            Width = 100,
-            Height = 32,
-            BackColor = Color.FromArgb(200, 50, 50),
-            ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat
-        };
-
         _btnV2NGAlarm = new Button
         {
             Text = "测量",
-            Top = 95,
-            Left = 310,
+            Top = 85,
+            Left = 210,
             Width = 100,
             Height = 32,
             BackColor = Color.FromArgb(0, 150, 200),
@@ -343,8 +344,8 @@ public class MainForm : Form
         _btnComplete = new Button
         {
             Text = "校准",
-            Top = 95,
-            Left = 430,
+            Top = 85,
+            Left = 330,
             Width = 100,
             Height = 32,
             BackColor = Color.FromArgb(100, 100, 180),
@@ -354,9 +355,9 @@ public class MainForm : Form
 
         _btnMeasureStart = new Button
         {
-            Text = "测量开始",
-            Top = 95,
-            Left = 540,
+            Text = "查询RGA",
+            Top = 85,
+            Left = 450,
             Width = 100,
             Height = 32,
             BackColor = Color.FromArgb(0, 150, 200),
@@ -364,21 +365,59 @@ public class MainForm : Form
             FlatStyle = FlatStyle.Flat
         };
 
-        // 真空阈值
-        var vacuumLabel = new Label { Text = "真空阈值", Top = 140, Left = 15, Width = 85 };
+        // 循环测试按钮
+        _btnCycleTest = new Button
+        {
+            Text = "循环测试",
+            Top = 130,
+            Left = 15,
+            Width = 100,
+            Height = 32,
+            BackColor = Color.FromArgb(180, 100, 50),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat
+        };
+
+        // 循环单测按钮
+        _btnCycleSingleTest = new Button
+        {
+            Text = "循环单测",
+            Top = 130,
+            Left = 210,
+            Width = 100,
+            Height = 32,
+            BackColor = Color.FromArgb(50, 150, 50),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat
+        };
+
+        // 循环测试状态标签
+        _lblCycleTestStatus = new Label
+        {
+            Text = "未运行",
+            Top = 135,
+            Left = 120,
+            Width = 80,
+            ForeColor = Color.Gray,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+
+        // 真空阈值（放在循环测试按钮下方）
+        var vacuumLabel = new Label { Text = "真空阈值", Top = 175, Left = 15, Width = 85 };
         _txtVacuumThreshold = new TextBox
         {
-            Text = "2E-1",
-            Top = 137,
-            Left = 105,
+            Text = "5E-1",
+            Top = 172,
+            Left = 100,
             Width = 120,
             Font = new Font("Microsoft YaHei UI", 10F)
         };
-        var vacuumUnit = new Label { Text = "mbar", Top = 140, Left = 230, Width = 70 };
+        var vacuumUnit = new Label { Text = "mbar", Top = 175, Left = 225, Width = 70 };
         panel.Controls.AddRange(new Control[] {
             title, comLabel, _cmbComPort, baudLabel, _cmbBaudRate,
             _btnConnectCom, _lblComStatus,
-            chamberLabel, _cmbChamberSelect, _btnVacuumAlarm, _btnV2NGAlarm, _btnComplete, _btnMeasureStart,
+            chamberLabel, _cmbChamberSelect, _btnV2NGAlarm, _btnComplete, _btnMeasureStart,
+            _btnCycleTest, _btnCycleSingleTest, _lblCycleTestStatus,
             vacuumLabel, _txtVacuumThreshold, vacuumUnit
         });
 
@@ -796,20 +835,6 @@ public class MainForm : Form
             _selectedChamber = _cmbChamberSelect.SelectedIndex + 1;
         };
 
-        // 抽真空按钮 - 打开V1V3阀门
-        _btnVacuumAlarm.Click += (s, e) =>
-        {
-            // 更新真空阈值
-            if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
-            {
-                _gateway.VacuumThreshold = threshold;
-            }
-
-            // V1=0x01(第1路), V3=0x04(第3路), 同时打开
-            _gateway.OpenValves(_selectedChamber);
-            AppendLog($"抽真空 - 腔体{_selectedChamber} 打开V1V3阀门 (阈值: {_gateway.VacuumThreshold:E1} mbar)");
-        };
-
         _btnV2NGAlarm.Click += async (s, e) =>
         {
             // 如果正在等待Stop响应，点击则取消等待并执行中止流程
@@ -966,7 +991,8 @@ public class MainForm : Form
                 _gateway.VacuumThreshold = threshold;
             }
 
-            // 打开阀门并启动真空轮询
+            // 设置腔体为校准状态并启动真空轮询
+            _gateway.StartCalibration(_selectedChamber);
             _gateway.OpenValves(_selectedChamber);
             _gateway.StartVacuumPollingForCalibration(_selectedChamber);
 
@@ -977,7 +1003,7 @@ public class MainForm : Form
             AppendLog($"校准开始 - 腔体{_selectedChamber} 目标真空度: < {_gateway.VacuumThreshold:E1} mbar");
         };
 
-        // 测量开始按钮：直接发送 Measure,1,Start
+        // 查询RGA状态按钮：发送 Device,Status
         _btnMeasureStart.Click += (s, e) =>
         {
             if (_tcpStream == null)
@@ -987,18 +1013,24 @@ public class MainForm : Form
             }
             try
             {
-                var cmd = System.Text.Encoding.ASCII.GetBytes($"Measure,1,Start\r\n");
+                var cmd = System.Text.Encoding.ASCII.GetBytes("Device,Status\r\n");
                 lock (_tcpWriteLock)
                 {
                     _tcpStream.Write(cmd);
                 }
-                AppendLog($">> RGA: Measure,1,Start");
+                AppendLog(">> RGA: Device,Status");
             }
             catch (Exception ex)
             {
                 AppendLog($"TCP发送失败: {ex.Message}");
             }
         };
+
+        // 循环测试按钮
+        _btnCycleTest.Click += async (s, e) => await ToggleCycleTest();
+
+        // 循环单测按钮
+        _btnCycleSingleTest.Click += async (s, e) => await ToggleSingleCycleTest();
 
         // Gateway事件
         // 注：OnLogMessage 已移除，只打印TCP指令（>> RGA: / << RGA:）
@@ -1064,44 +1096,11 @@ public class MainForm : Form
     /// </summary>
     private async void OnVacuumReached(int chamberId)
     {
-        // 检查设备状态是否处于 Standby
-        if (!_lblDeviceStatus.Text.Equals("Standby", StringComparison.OrdinalIgnoreCase))
-        {
-            // 记录待发送命令，等待设备进入 Standby 后再发
-            // 避免重复设置_pendingCommand，导致重复发送 Device,Status
-            if (_pendingCommand.Length == 0 || _pendingChamberId == 0)
-            {
-                _pendingChamberId = chamberId;
-                _pendingCommand = "Measure";
-                AppendLog($"设备状态为 {_lblDeviceStatus.Text}，真空已就绪，查询设备状态...");
-                SendDeviceStatusOnce();
-            }
-            return;
-        }
-
-        try
-        {
-            var cmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{chamberId},Start\r\n");
-            if (_tcpStream != null)
-            {
-                lock (_tcpWriteLock)
-                {
-                    _tcpStream.Write(cmd);
-                }
-                AppendLog($">> RGA: Measure,{chamberId},Start");
-
-                // 按钮变为"中止"状态，等待响应（用户可点击中止）
-                _currentOperationType = "Measure";
-                _waitingForMeasureResponse = true;
-                _btnV2NGAlarm.Text = "中止";
-                _btnV2NGAlarm.BackColor = Color.Red;
-                _btnV2NGAlarm.Enabled = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            AppendLog($"TCP发送失败: {ex.Message}");
-        }
+        // 记录待发送命令
+        _pendingChamberId = chamberId;
+        _pendingCommand = "Measure";
+        AppendLog($"真空已就绪，查询RGA设备状态...");
+        SendDeviceStatusOnce();
     }
 
     /// <summary>
@@ -1116,48 +1115,11 @@ public class MainForm : Form
             chamberId = _selectedChamber;
         }
 
-        // 检查设备状态是否处于 Standby
-        if (!_lblDeviceStatus.Text.Equals("Standby", StringComparison.OrdinalIgnoreCase))
-        {
-            // 记录待发送命令，等待设备进入 Standby 后再发
-            // 避免重复设置_pendingCommand，导致重复发送 Device,Status
-            if (_pendingCommand.Length == 0 || _pendingChamberId == 0)
-            {
-                _pendingChamberId = chamberId;
-                _pendingCommand = "Cali";
-                AppendLog($"设备状态为 {_lblDeviceStatus.Text}，真空已就绪，查询设备状态...");
-                SendDeviceStatusOnce();
-            }
-            return;
-        }
-
-        try
-        {
-            var cmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{chamberId},Start\r\n");
-            if (_tcpStream != null)
-            {
-                lock (_tcpWriteLock)
-                {
-                    _tcpStream.Write(cmd);
-                }
-                AppendLog($">> RGA: Cali,{chamberId},Start [腔体{_selectedChamber}]\n");
-
-                // 按钮变为"中止"状态，等待CaliEnd响应
-                _currentOperationType = "Cali";
-                _waitingForCalibrationResponse = true;
-                _btnComplete.Text = "中止";
-                _btnComplete.BackColor = Color.Red;
-                _btnComplete.Enabled = true;
-            }
-            else
-            {
-                AppendLog($"TCP未连接，无法发送 Cali,{chamberId},Start");
-            }
-        }
-        catch (Exception ex)
-        {
-            AppendLog($"TCP发送失败: {ex.Message}");
-        }
+        // 记录待发送命令
+        _pendingChamberId = chamberId;
+        _pendingCommand = "Cali";
+        AppendLog($"真空已就绪，查询RGA设备状态...");
+        SendDeviceStatusOnce();
     }
 
     private void ResetMeasureButton()
@@ -1171,7 +1133,6 @@ public class MainForm : Form
         _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
         _btnV2NGAlarm.Enabled = true;
         // 恢复其他按钮
-        _btnVacuumAlarm.Enabled = true;
         _btnComplete.Enabled = true;
         _btnConnectCom.Enabled = true;
         _btnConnect.Enabled = true;
@@ -1221,6 +1182,7 @@ public class MainForm : Form
     {
         _waitingForCalibrationResponse = false;
         _waitingForCalibrationStopResponse = false;
+        _waitingForCalibrationStatusResult = false;
         _currentOperationType = "";
         _pendingChamberId = 0;
         _pendingCommand = "";
@@ -1228,7 +1190,6 @@ public class MainForm : Form
         _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
         _btnComplete.Enabled = true;
         // 恢复其他按钮
-        _btnVacuumAlarm.Enabled = true;
         _btnV2NGAlarm.Enabled = true;
         _btnConnectCom.Enabled = true;
         _btnConnect.Enabled = true;
@@ -1298,7 +1259,6 @@ public class MainForm : Form
             SafeInvoke(() =>
             {
                 // 禁用其他按钮
-                _btnVacuumAlarm.Enabled = false;
                 _btnV2NGAlarm.Enabled = false;
                 _btnComplete.Enabled = false;
                 _btnConnectCom.Enabled = false;
@@ -1335,14 +1295,27 @@ public class MainForm : Form
         finally
         {
             _isVentingInProgress = false;
+            _alarmTriggeredVenting = false; // 重置报警放气标志
             try
             {
                 SafeInvoke(() =>
                 {
-                    // 恢复按钮状态
+                    // 恢复测量按钮状态
                     _btnV2NGAlarm.Text = "测量";
                     _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
                     ResetMeasureButton();
+                    
+                    // 检查是否从校准流程进入，并记录
+                    bool wasCalibration = _currentOperationType == "Cali";
+                    
+                    // 恢复校准按钮状态
+                    ResetCalibrationButton();
+                    
+                    // 如果是从校准流程进入的，显示校准完成
+                    if (wasCalibration)
+                    {
+                        AppendLog("校准工作已完成");
+                    }
                 });
             }
             catch (ObjectDisposedException)
@@ -1353,6 +1326,418 @@ public class MainForm : Form
     }
 
     private Button _btnRefreshCom = null!;
+
+    /// <summary>
+    /// 切换循环测试状态：开始/停止循环测试
+    /// </summary>
+    private async Task ToggleCycleTest()
+    {
+        if (!_isCycleTestRunning)
+        {
+            // 开始循环测试
+            if (_tcpStream == null)
+            {
+                AppendLog("请先连接RGA");
+                return;
+            }
+
+            // 更新真空阈值
+            if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
+            {
+                _gateway.VacuumThreshold = threshold;
+            }
+
+            _isCycleTestRunning = true;
+            _currentCycleChamber = 1;
+            _cycleTestCount = 0; // 重置测试次数
+            _cycleTestCts = new CancellationTokenSource();
+
+            // 更新UI状态
+            _btnCycleTest.Text = "停止";
+            _btnCycleTest.BackColor = Color.Red;
+            _lblCycleTestStatus.Text = "腔体1";
+            _lblCycleTestStatus.ForeColor = Color.Yellow;
+
+            // 禁用其他操作按钮
+            SetCycleTestControlsEnabled(false);
+            _btnCycleTest.Enabled = true;
+
+            AppendLog($"循环测试开始，从腔体1开始...");
+
+            // 开始第一个腔体的测试
+            await StartChamberTest(_currentCycleChamber, _cycleTestCts.Token);
+        }
+        else
+        {
+            // 停止循环测试
+            AppendLog("循环测试已停止");
+            StopCycleTest();
+        }
+    }
+
+    /// <summary>
+    /// 开始指定腔体的测试
+    /// </summary>
+    private async Task StartChamberTest(int chamberId, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !_isCycleTestRunning)
+            return;
+
+        try
+        {
+            // 更新状态显示
+            SafeInvoke(() =>
+            {
+                _lblCycleTestStatus.Text = $"腔体{chamberId}";
+                _cmbChamberSelect.SelectedIndex = chamberId - 1;
+            });
+
+            // 打印当前测试次数
+            _cycleTestCount++;
+            AppendLog($"=== 第 {_cycleTestCount} 次循环测试：开始腔体{chamberId} ===");
+
+            // 触发真空报警（开始测量流程）
+            _gateway.TriggerV2NGAlarm(chamberId);
+
+            // 等待测量完成（等待 VentingProcess 被调用）
+            // 通过轮询检查腔体状态来等待测量完成
+            await WaitForChamberTestComplete(chamberId, token);
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog($"腔体{chamberId}测试已取消");
+        }
+    }
+
+    /// <summary>
+    /// 等待腔体测试完成
+    /// </summary>
+    private async Task WaitForChamberTestComplete(int chamberId, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested && _isCycleTestRunning)
+        {
+            var chamber = _gateway.GetChamber(chamberId);
+
+            // 检查腔体是否空闲（测试已完成或被中断）
+            if (chamber.OperationState == ChamberOperationState.Idle)
+            {
+                // 等待一小段时间确保所有状态都已更新
+                await Task.Delay(500, token);
+
+                // 执行放气流程
+                await PerformVenting(chamberId, token);
+
+                // 测试完成后，等待10秒再进入下一个腔体
+                AppendLog($"腔体{chamberId}测试完成，等待10秒...");
+                try
+                {
+                    await Task.Delay(10000, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                // 测试完成，准备进入下一个腔体
+                await MoveToNextChamber(chamberId, token);
+                return;
+            }
+
+            await Task.Delay(100, token);
+        }
+    }
+
+    /// <summary>
+    /// 执行放气流程（用于循环测试）
+    /// </summary>
+    private async Task PerformVenting(int chamberId, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !_isCycleTestRunning)
+            return;
+
+        // 如果报警已经触发了放气，跳过本次放气
+        if (_alarmTriggeredVenting)
+        {
+            AppendLog($"腔体{chamberId}：放气已由报警处理完成，跳过");
+            return;
+        }
+
+        try
+        {
+            AppendLog($"腔体{chamberId}：放气中...");
+
+            // 打开V3V10阀门放气
+            _gateway.OpenVentingValves(chamberId);
+            await Task.Delay(3000, token); // 等待3秒
+
+            // 关闭阀门
+            _gateway.CloseVentingValves(chamberId);
+            AppendLog($"腔体{chamberId}：放气完成");
+        }
+        catch (OperationCanceledException)
+        {
+            // 忽略取消
+        }
+    }
+
+    /// <summary>
+    /// 进入下一个腔体的测试
+    /// </summary>
+    private async Task MoveToNextChamber(int currentChamber, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !_isCycleTestRunning)
+            return;
+
+        // 如果不是最后一个腔体，继续下一个
+        if (currentChamber < 16)
+        {
+            int nextChamber = currentChamber + 1;
+            _currentCycleChamber = nextChamber;
+
+            // 短暂等待后开始下一个腔体
+            await Task.Delay(1000, token);
+
+            if (!token.IsCancellationRequested && _isCycleTestRunning)
+            {
+                await StartChamberTest(nextChamber, token);
+            }
+        }
+        else
+        {
+            // 所有腔体测试完成
+            AppendLog("=== 循环测试完成：所有16个腔体测试完毕 ===");
+            StopCycleTest();
+        }
+    }
+
+    /// <summary>
+    /// 停止循环测试
+    /// </summary>
+    private void StopCycleTest()
+    {
+        _isCycleTestRunning = false;
+        _cycleTestCts?.Cancel();
+        _cycleTestCts?.Dispose();
+        _cycleTestCts = null;
+
+        // 停止当前腔体的测量
+        _gateway.StopMeasure(_currentCycleChamber);
+        _gateway.CloseAllValves();
+
+        // 恢复UI状态
+        SafeInvoke(() =>
+        {
+            _btnCycleTest.Text = "循环测试";
+            _btnCycleTest.BackColor = Color.FromArgb(180, 100, 50);
+            _lblCycleTestStatus.Text = "已停止";
+            _lblCycleTestStatus.ForeColor = Color.Gray;
+
+            // 恢复其他按钮
+            SetCycleTestControlsEnabled(true);
+
+            // 重置测量按钮状态
+            _btnV2NGAlarm.Text = "测量";
+            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+        });
+    }
+
+    /// <summary>
+    /// 切换循环单测状态：开始/停止循环单测
+    /// </summary>
+    private async Task ToggleSingleCycleTest()
+    {
+        if (!_isSingleCycleRunning)
+        {
+            // 开始循环单测
+            if (_tcpStream == null)
+            {
+                AppendLog("请先连接RGA");
+                return;
+            }
+
+            // 更新真空阈值
+            if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
+            {
+                _gateway.VacuumThreshold = threshold;
+            }
+
+            _isSingleCycleRunning = true;
+            _singleCycleCount = 0; // 重置测试次数
+            _singleCycleCts = new CancellationTokenSource();
+
+            // 更新UI状态
+            _btnCycleSingleTest.Text = "停止";
+            _btnCycleSingleTest.BackColor = Color.Red;
+            _lblCycleTestStatus.Text = "单测";
+            _lblCycleTestStatus.ForeColor = Color.Yellow;
+
+            // 禁用其他操作按钮
+            SetCycleTestControlsEnabled(false);
+            _btnCycleSingleTest.Enabled = true;
+
+            AppendLog($"循环单测开始，对象: 腔体{_selectedChamber}...");
+
+            // 开始循环单测
+            await StartSingleChamberTest(_selectedChamber, _singleCycleCts.Token);
+        }
+        else
+        {
+            // 停止循环单测
+            AppendLog("循环单测已停止");
+            StopSingleCycleTest();
+        }
+    }
+
+    /// <summary>
+    /// 开始单个腔体的循环测试
+    /// </summary>
+    private async Task StartSingleChamberTest(int chamberId, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !_isSingleCycleRunning)
+            return;
+
+        try
+        {
+            // 更新状态显示
+            SafeInvoke(() =>
+            {
+                _lblCycleTestStatus.Text = $"腔体{chamberId}";
+                _cmbChamberSelect.SelectedIndex = chamberId - 1;
+            });
+
+            // 打印当前测试次数
+            _singleCycleCount++;
+            AppendLog($"=== 第 {_singleCycleCount} 次循环单测：开始腔体{chamberId} ===");
+
+            // 触发真空报警（开始测量流程）
+            _gateway.TriggerV2NGAlarm(chamberId);
+
+            // 等待测量完成
+            await WaitForSingleChamberTestComplete(chamberId, token);
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog($"腔体{chamberId}测试已取消");
+        }
+    }
+
+    /// <summary>
+    /// 等待单个腔体测试完成
+    /// </summary>
+    private async Task WaitForSingleChamberTestComplete(int chamberId, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested && _isSingleCycleRunning)
+        {
+            var chamber = _gateway.GetChamber(chamberId);
+
+            // 检查腔体是否空闲（测试已完成或被中断）
+            if (chamber.OperationState == ChamberOperationState.Idle)
+            {
+                // 等待一小段时间确保所有状态都已更新
+                await Task.Delay(500, token);
+
+                // 执行放气流程
+                await PerformSingleVenting(chamberId, token);
+
+                // 测试完成后，等待5秒再进入下一次
+                AppendLog($"腔体{chamberId}测试完成，等待5秒...");
+                try
+                {
+                    await Task.Delay(5000, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                // 继续下一次测试
+                await StartSingleChamberTest(chamberId, token);
+                return;
+            }
+
+            await Task.Delay(100, token);
+        }
+    }
+
+    /// <summary>
+    /// 执行放气流程（用于循环单测）
+    /// </summary>
+    private async Task PerformSingleVenting(int chamberId, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !_isSingleCycleRunning)
+            return;
+
+        // 如果报警已经触发了放气，跳过本次放气
+        if (_alarmTriggeredVenting)
+        {
+            AppendLog($"腔体{chamberId}：放气已由报警处理完成，跳过");
+            return;
+        }
+
+        try
+        {
+            AppendLog($"腔体{chamberId}：放气中...");
+
+            // 打开V3V10阀门放气
+            _gateway.OpenVentingValves(chamberId);
+            await Task.Delay(3000, token); // 等待3秒
+
+            // 关闭阀门
+            _gateway.CloseVentingValves(chamberId);
+            AppendLog($"腔体{chamberId}：放气完成");
+        }
+        catch (OperationCanceledException)
+        {
+            // 忽略取消
+        }
+    }
+
+    /// <summary>
+    /// 停止循环单测
+    /// </summary>
+    private void StopSingleCycleTest()
+    {
+        _isSingleCycleRunning = false;
+        _singleCycleCts?.Cancel();
+        _singleCycleCts?.Dispose();
+        _singleCycleCts = null;
+
+        // 停止当前腔体的测量
+        _gateway.StopMeasure(_selectedChamber);
+        _gateway.CloseAllValves();
+
+        // 执行破空动作
+        _ = VentingProcess("FAIL", "0", "循环单测终止");
+
+        // 恢复UI状态
+        SafeInvoke(() =>
+        {
+            _btnCycleSingleTest.Text = "循环单测";
+            _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
+            _lblCycleTestStatus.Text = "已停止";
+            _lblCycleTestStatus.ForeColor = Color.Gray;
+
+            // 恢复其他按钮
+            SetCycleTestControlsEnabled(true);
+
+            // 重置测量按钮状态
+            _btnV2NGAlarm.Text = "测量";
+            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+        });
+    }
+
+    /// <summary>
+    /// 设置循环测试相关控件的启用状态
+    /// </summary>
+    private void SetCycleTestControlsEnabled(bool enabled)
+    {
+        _btnV2NGAlarm.Enabled = enabled;
+        _btnComplete.Enabled = enabled;
+        _btnMeasureStart.Enabled = enabled;
+        _cmbChamberSelect.Enabled = enabled;
+        _btnConnectCom.Enabled = enabled;
+        _btnConnect.Enabled = enabled;
+    }
 
     private bool TryParseVacuumThreshold(string? text, out double threshold)
     {
@@ -1517,15 +1902,25 @@ public class MainForm : Form
                         _waitingForStopResponse = false;
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
+
+                        // 执行破空流程（非循环测试时）
+                        if (!_isCycleTestRunning && !_isSingleCycleRunning)
+                        {
+                            _ = VentingProcess("FAIL", "0", "Stop失败");
+                        }
                         continue;
                     }
                 }
 
-                // 紧急终止：如果正在测量/校准过程中收到 VacuumError 或 V2NG，立刻终止
-                if (_waitingForMeasureResponse || _waitingForCalibrationResponse)
+                // 紧急终止：如果正在测量/校准/循环测试过程中收到 VacuumError 或 V2NG，立刻终止
+                if (_waitingForMeasureResponse || _waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
                 {
                     if (trimmed.Equals("VacuumError", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("V2NG", StringComparison.OrdinalIgnoreCase))
                     {
+                        // 取消等待状态
+                        _waitingForMeasureResponse = false;
+                        _waitingForCalibrationResponse = false;
+                        
                         SafeInvoke(() =>
                         {
                             AppendLog($"<< RGA: {trimmed} - 正在终止当前操作！");
@@ -1533,7 +1928,26 @@ public class MainForm : Form
                             ResetCalibrationButton();
                             _gateway.CloseAllValves();
                         });
-                        _ = VentingProcess("NG", "0", trimmed);
+                        
+                        // 如果是循环测试，需要取消循环
+                        if (_isCycleTestRunning)
+                        {
+                            AppendLog("循环测试已终止！");
+                            _cycleTestCts?.Cancel();
+                        }
+                        else if (_isSingleCycleRunning)
+                        {
+                            AppendLog("循环单测已终止！");
+                            _isSingleCycleRunning = false; // 必须设置标志
+                            _singleCycleCts?.Cancel();
+                            // 重置循环单测按钮
+                            _btnCycleSingleTest.Text = "循环单测";
+                            _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
+                            _lblCycleTestStatus.Text = "已停止";
+                            _lblCycleTestStatus.ForeColor = Color.Gray;
+                            // 恢复其他按钮
+                            SetCycleTestControlsEnabled(true);
+                        }
                         continue;
                     }
                 }
@@ -1597,13 +2011,22 @@ public class MainForm : Form
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
                         SafeInvoke(() => ResetCalibrationButton());
+
+                        // 执行破空流程（非循环测试时）
+                        if (!_isCycleTestRunning && !_isSingleCycleRunning)
+                        {
+                            _ = VentingProcess("FAIL", "0", "校准终止");
+                        }
                         continue;
                     }
                     else if (trimmed.StartsWith("CaliEnd", StringComparison.OrdinalIgnoreCase))
                     {
                         SafeInvoke(() => AppendLog($"<< RGA: {trimmed}"));
                         _waitingForCalibrationResponse = false;
-                        _waitingForDeviceStatusResult = true;
+                        _waitingForCalibrationStatusResult = true;
+                        // 校准结束，关闭阀门
+                        _gateway.StopMeasure(_selectedChamber);
+                        _gateway.CloseAllValves();
                         SendDeviceStatusOnce();
                         continue;
                     }
@@ -1681,7 +2104,7 @@ public class MainForm : Form
                         }
                     }
 
-                    // MeasEnd后等待Device,Status结果，执行放气流程
+                    // MeasEnd后等待Device,Status结果
                     if (_waitingForDeviceStatusResult && dataParts.Length >= 6)
                     {
                         _waitingForDeviceStatusResult = false;
@@ -1689,7 +2112,49 @@ public class MainForm : Form
                         var finalPressure = dataParts[3].Trim();
                         var finalFailReason = dataParts[4].Trim();
                         SafeInvoke(() => AppendLog($"测量结果: {finalResult}, 真空度: {finalPressure}, 原因: {finalFailReason}"));
-                        _ = VentingProcess(finalResult, finalPressure, finalFailReason);
+
+                        // 循环测试时：调用 CompleteOperation 让腔体变为 Idle，由 PerformVenting 处理放气
+                        if (_isCycleTestRunning)
+                        {
+                            var testResult = finalResult.Equals("OK", StringComparison.OrdinalIgnoreCase) ? TestResult.OK : TestResult.Fail;
+                            _gateway.CompleteOperation(_pendingChamberId > 0 ? _pendingChamberId : _selectedChamber, testResult, finalFailReason);
+                        }
+                        else if (_isSingleCycleRunning)
+                        {
+                            var testResult = finalResult.Equals("OK", StringComparison.OrdinalIgnoreCase) ? TestResult.OK : TestResult.Fail;
+                            _gateway.CompleteOperation(_pendingChamberId > 0 ? _pendingChamberId : _selectedChamber, testResult, finalFailReason);
+                        }
+                        else
+                        {
+                            _ = VentingProcess(finalResult, finalPressure, finalFailReason);
+                        }
+                        continue;
+                    }
+
+                    // CaliEnd后等待Device,Status结果
+                    if (_waitingForCalibrationStatusResult && dataParts.Length >= 6)
+                    {
+                        _waitingForCalibrationStatusResult = false;
+                        var finalResult = dataParts[2].Trim();
+                        var finalPressure = dataParts[3].Trim();
+                        var finalFailReason = dataParts[4].Trim();
+                        SafeInvoke(() => AppendLog($"校准结果: {finalResult}, 真空度: {finalPressure}, 原因: {finalFailReason}"));
+
+                        // 循环测试时：调用 CompleteOperation 让腔体变为 Idle
+                        if (_isCycleTestRunning)
+                        {
+                            var testResult = finalResult.Equals("OK", StringComparison.OrdinalIgnoreCase) ? TestResult.OK : TestResult.Fail;
+                            _gateway.CompleteOperation(_pendingChamberId > 0 ? _pendingChamberId : _selectedChamber, testResult, finalFailReason);
+                        }
+                        else if (_isSingleCycleRunning)
+                        {
+                            var testResult = finalResult.Equals("OK", StringComparison.OrdinalIgnoreCase) ? TestResult.OK : TestResult.Fail;
+                            _gateway.CompleteOperation(_pendingChamberId > 0 ? _pendingChamberId : _selectedChamber, testResult, finalFailReason);
+                        }
+                        else
+                        {
+                            _ = VentingProcess(finalResult, finalPressure, finalFailReason);
+                        }
                         continue;
                     }
 
@@ -1761,7 +2226,6 @@ public class MainForm : Form
         _btnHardwareV1.Enabled = enabled;
         _btnHardwareV3.Enabled = enabled;
         _btnHardwareV10.Enabled = enabled;
-        _btnVacuumAlarm.Enabled = enabled;
         _btnV2NGAlarm.Enabled = enabled;
         _btnComplete.Enabled = enabled;
     }
@@ -1818,14 +2282,14 @@ public class MainForm : Form
             _btnHardwareV10.BackColor = v10On ? Color.LightGreen : Color.FromArgb(80, 80, 80);
         }
 
-        // 腔体面板真空度显示（仅腔体1显示P1值）
+        // 腔体面板真空度显示（根据选择的腔体显示真空值）
         double chamberVacuum = _gateway.GetCurrentVacuumValue();
         if (chamberVacuum > 0 && _lblChamberVacuumValues != null)
         {
-            _lblChamberVacuumValues[0].Text = FormatPressure(chamberVacuum);
-            for (int i = 1; i < 16; i++)
+            int selectedIdx = _selectedChamber - 1;
+            for (int i = 0; i < 16; i++)
             {
-                _lblChamberVacuumValues[i].Text = "--";
+                _lblChamberVacuumValues[i].Text = (i == selectedIdx) ? FormatPressure(chamberVacuum) : "--";
             }
         }
     }
@@ -1842,7 +2306,37 @@ public class MainForm : Form
             var lbl = _lblChamberStates[chamberId - 1];
             // 只更新颜色，不更新文字（真空读数由UpdateHardwareStatus更新）
             if (state == "VacuumError" || state == "V2NG")
+            {
                 lbl.ForeColor = Color.Red;
+
+                // 真空报警或防呆报警，取消等待状态
+                AppendLog($"腔体{chamberId}: {state} - 正在取消当前工作！");
+                _waitingForMeasureResponse = false;
+                _waitingForCalibrationResponse = false;
+                _waitingForStopResponse = false;
+                _waitingForCalibrationStopResponse = false;
+                _gateway.CloseAllValves();
+
+                // 如果是循环测试，取消循环
+                if (_isCycleTestRunning)
+                {
+                    AppendLog("循环测试已终止！");
+                    _cycleTestCts?.Cancel();
+                }
+                else if (_isSingleCycleRunning)
+                {
+                    AppendLog("循环单测已终止！");
+                    _isSingleCycleRunning = false; // 必须设置标志
+                    _singleCycleCts?.Cancel();
+                    // 重置循环单测按钮
+                    _btnCycleSingleTest.Text = "循环单测";
+                    _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
+                    _lblCycleTestStatus.Text = "已停止";
+                    _lblCycleTestStatus.ForeColor = Color.Gray;
+                    // 恢复其他按钮
+                    SetCycleTestControlsEnabled(true);
+                }
+            }
             else if (state == "Measuring" || state == "Calibrating")
                 lbl.ForeColor = Color.Yellow;
             else if (state == "OK" || state == "Stopped")
@@ -1861,6 +2355,16 @@ public class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // 取消循环测试
+        if (_isCycleTestRunning)
+        {
+            _cycleTestCts?.Cancel();
+        }
+        // 取消循环单测
+        if (_isSingleCycleRunning)
+        {
+            _singleCycleCts?.Cancel();
+        }
         // 取消所有异步操作
         _ventingCts?.Cancel();
         _clientCts?.Cancel();

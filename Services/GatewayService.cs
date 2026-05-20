@@ -32,6 +32,7 @@ public class ChamberContext
     public DateTime? EndTime { get; set; }
     public double CurrentVacuum { get; set; }
     public bool MeasureCommandSent { get; set; } // 防止重复发送测量指令
+    public bool CalibrationCommandSent { get; set; } // 防止重复发送校准指令
 
     public void Reset()
     {
@@ -79,7 +80,7 @@ public class GatewayService : IDisposable
     public HardwareService Hardware => _hardwareService;
     public bool IsHardwareConnected => _hardwareService.IsConnected;
     public DeviceTerminalStatus TerminalStatus => _terminalStatus;
-    public double VacuumThreshold { get; set; } = 2e-1;
+    public double VacuumThreshold { get; set; } = 5e-1;
     /// <summary>
     /// 真空规电压偏移量（V），与 RGA 项目 system.json VacuumGaugeVoltageOffset 一致。
     /// 公式：p = 10^((U - (6.143 + offset)) / 1.286)
@@ -511,10 +512,22 @@ public class GatewayService : IDisposable
                 // 校准模式：真空度达到阈值后通知UI
                 if (pressure < VacuumThreshold)
                 {
-                    Log($"腔体{chamber.ChamberId}: 校准真空度 {pressure:E1} mbar 已达到阈值 {VacuumThreshold:E1} mbar，发送Calib");
+                    if (!chamber.CalibrationCommandSent)
+                    {
+                        // 标记已发送，防止重复触发
+                        chamber.CalibrationCommandSent = true;
 
-                    // 通知UI真空已就绪，可以开始校准
-                    _syncContext?.Post(_ => OnCalibrationVacuumReached?.Invoke(chamber.ChamberId), null);
+                        // 关闭阀门
+                        CloseValves(chamber.ChamberId);
+                        Log($"腔体{chamber.ChamberId}: 校准真空度 {pressure:E1} mbar 已达到阈值 {VacuumThreshold:E1} mbar，关闭阀门，发送Calib");
+
+                        // 通知UI真空已就绪，可以开始校准
+                        _syncContext?.Post(_ => OnCalibrationVacuumReached?.Invoke(chamber.ChamberId), null);
+                    }
+                    else
+                    {
+                        Log($"腔体{chamber.ChamberId}: 校准真空度已达到阈值，但CalibrationCommandSent=true，跳过");
+                    }
                 }
             }
         }
@@ -639,11 +652,28 @@ public class GatewayService : IDisposable
                 chamber.Result = TestResult.NG;
                 chamber.FailReason = "用户停止";
                 chamber.MeasureCommandSent = false;
+                chamber.CalibrationCommandSent = false;
                 
                 _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, "Stopped"), null);
                 _syncContext?.Post(_ => OnOperationCompleted?.Invoke(chamberId, TestResult.NG, "用户停止"), null);
                 Log($"腔体{chamberId}: 测量已停止");
             }
+        }
+    }
+
+    /// <summary>
+    /// 开始校准（设置腔体状态为 Calibrating）
+    /// </summary>
+    public void StartCalibration(int chamberId)
+    {
+        lock (_lock)
+        {
+            var chamber = GetChamber(chamberId);
+            chamber.OperationState = ChamberOperationState.Calibrating;
+            chamber.MeasureCommandSent = false;
+            chamber.CalibrationCommandSent = false;
+            _syncContext?.Post(_ => OnChamberStateChanged?.Invoke(chamberId, "Calibrating"), null);
+            Log($"腔体{chamberId}: 开始校准");
         }
     }
 
