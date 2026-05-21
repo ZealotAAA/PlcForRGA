@@ -1967,12 +1967,6 @@ public class MainForm : Form
                         _waitingForStopInVenting = false;
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
-
-                        // 执行破空流程（非循环测试时）
-                        if (!_isCycleTestRunning && !_isSingleCycleRunning)
-                        {
-                            _ = VentingProcess("FAIL", "0", "Stop失败");
-                        }
                         continue;
                     }
                 }
@@ -2083,12 +2077,6 @@ public class MainForm : Form
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
                         SafeInvoke(() => ResetCalibrationButton());
-
-                        // 执行破空流程（非循环测试时）
-                        if (!_isCycleTestRunning && !_isSingleCycleRunning)
-                        {
-                            _ = VentingProcess("FAIL", "0", "校准终止");
-                        }
                         continue;
                     }
                     else if (trimmed.StartsWith("CaliEnd", StringComparison.OrdinalIgnoreCase))
