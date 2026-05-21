@@ -869,11 +869,11 @@ public class MainForm : Form
             if (_waitingForMeasureResponse)
             {
                 // 发送 Measure,腔体号,Stop 指令
-                try
+                if (_tcpStream != null)
                 {
-                    var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_selectedChamber},Stop\r\n");
-                    if (_tcpStream != null)
+                    try
                     {
+                        var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_selectedChamber},Stop\r\n");
                         lock (_tcpWriteLock)
                         {
                             _tcpStream.Write(stopCmd);
@@ -885,10 +885,14 @@ public class MainForm : Form
                         _btnV2NGAlarm.BackColor = Color.Orange;
                         return;
                     }
+                    catch (Exception ex)
+                    {
+                        AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    AppendLog("RGA未连接，无法发送Stop指令");
                 }
                 return;
             }
@@ -899,24 +903,25 @@ public class MainForm : Form
                 chamber.OperationState == ChamberOperationState.Calibrating)
             {
                 // 通知 RGA 停止测量/校准
-                try
+                string stopCmd;
+                if (chamber.OperationState == ChamberOperationState.Calibrating)
                 {
-                    string stopCmd;
-                    if (chamber.OperationState == ChamberOperationState.Calibrating)
-                    {
-                        stopCmd = $"Cali,{_selectedChamber},Stop\r\n";
-                        _waitingForCalibrationStopInVenting = true;
-                    }
-                    else
-                    {
-                        stopCmd = $"Measure,{_selectedChamber},Stop\r\n";
-                        _waitingForStopInVenting = true;
-                    }
+                    stopCmd = $"Cali,{_selectedChamber},Stop\r\n";
+                    _waitingForCalibrationStopInVenting = true;
+                }
+                else
+                {
+                    stopCmd = $"Measure,{_selectedChamber},Stop\r\n";
+                    _waitingForStopInVenting = true;
+                }
 
-                    _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
-                    var cmdBytes = System.Text.Encoding.ASCII.GetBytes(stopCmd);
-                    if (_tcpStream != null)
+                _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
+
+                if (_tcpStream != null)
+                {
+                    try
                     {
+                        var cmdBytes = System.Text.Encoding.ASCII.GetBytes(stopCmd);
                         lock (_tcpWriteLock)
                         {
                             _tcpStream.Write(cmdBytes);
@@ -928,10 +933,14 @@ public class MainForm : Form
                         _btnV2NGAlarm.BackColor = Color.Orange;
                         return;
                     }
+                    catch (Exception ex)
+                    {
+                        AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    AppendLog("RGA未连接，无法发送Stop指令");
                 }
                 return;
             }
@@ -986,11 +995,11 @@ public class MainForm : Form
             // 如果正在校准（等待CaliEnd响应），点击则发送Stop指令
             if (_waitingForCalibrationResponse)
             {
-                try
+                if (_tcpStream != null)
                 {
-                    var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{_selectedChamber},Stop\r\n");
-                    if (_tcpStream != null)
+                    try
                     {
+                        var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{_selectedChamber},Stop\r\n");
                         lock (_tcpWriteLock)
                         {
                             _tcpStream.Write(stopCmd);
@@ -1002,10 +1011,14 @@ public class MainForm : Form
                         _btnComplete.BackColor = Color.Orange;
                         return;
                     }
+                    catch (Exception ex)
+                    {
+                        AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    AppendLog("RGA未连接，无法发送Stop指令");
                 }
                 return;
             }
@@ -1014,11 +1027,11 @@ public class MainForm : Form
             if (chamber.OperationState == ChamberOperationState.Calibrating)
             {
                 // 先发送校准停止指令给RGA设备
-                try
+                if (_tcpStream != null)
                 {
-                    var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{_selectedChamber},Stop\r\n");
-                    if (_tcpStream != null)
+                    try
                     {
+                        var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{_selectedChamber},Stop\r\n");
                         lock (_tcpWriteLock)
                         {
                             _tcpStream.Write(stopCmd);
@@ -1032,10 +1045,14 @@ public class MainForm : Form
                         _btnComplete.BackColor = Color.Orange;
                         return;
                     }
+                    catch (Exception ex)
+                    {
+                        AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    AppendLog("RGA未连接，无法发送Stop指令");
                 }
                 return;
             }
