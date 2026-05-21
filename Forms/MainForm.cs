@@ -2201,11 +2201,6 @@ public class MainForm : Form
                             AppendLog($"<< RGA: FAIL - Stop指令失败，关闭阀门并问询状态...");
                         });
                         _gateway.CloseAllValves();
-                        SafeInvoke(() =>
-                        {
-                            _btnV2NGAlarm.Text = "测量";
-                            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
-                        });
                         _pendingPostStatusAction = "StopMeasureFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
                         SendDeviceStatusQuery();
@@ -2267,7 +2262,6 @@ public class MainForm : Form
                     {
                         SafeInvoke(() => AppendLog($"<< RGA: FAIL - 对方忙碌，关闭阀门并问询状态..."));
                         _gateway.CloseAllValves();
-                        SafeInvoke(() => ResetMeasureButton());
                         _pendingPostStatusAction = "MeasureFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
                         SendDeviceStatusQuery();
@@ -2311,11 +2305,6 @@ public class MainForm : Form
                     {
                         SafeInvoke(() => AppendLog($"<< RGA: FAIL - 校准中止，关闭阀门并问询状态..."));
                         _gateway.CloseAllValves();
-                        SafeInvoke(() =>
-                        {
-                            _btnComplete.Text = "校准";
-                            _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
-                        });
                         _pendingPostStatusAction = "StopCaliFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
                         SendDeviceStatusQuery();
