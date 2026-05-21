@@ -848,6 +848,24 @@ public class MainForm : Form
                 return;
             }
 
+            // 如果正在等待抽真空阶段的校准Stop响应，点击则取消等待
+            if (_waitingForCalibrationStopInVenting)
+            {
+                AppendLog("取消等待校准Stop响应，执行中止流程...");
+                _waitingForCalibrationStopInVenting = false;
+                await ExecuteCalibrationStopProcedure();
+                return;
+            }
+
+            // 如果正在等待抽真空阶段的测量Stop响应，点击则取消等待
+            if (_waitingForStopInVenting)
+            {
+                AppendLog("取消等待测量Stop响应，执行中止流程...");
+                _waitingForStopInVenting = false;
+                await ExecuteStopProcedure();
+                return;
+            }
+
             // 如果正在测量（等待响应）且未等待Stop响应，点击则发送Stop指令
             if (_waitingForMeasureResponse)
             {
@@ -879,22 +897,29 @@ public class MainForm : Form
             if (chamber.OperationState == ChamberOperationState.Measuring ||
                 chamber.OperationState == ChamberOperationState.Calibrating)
             {
-                // 通知 RGA 停止测量
+                // 通知 RGA 停止测量/校准
                 try
                 {
-                    var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_selectedChamber},Stop\r\n");
+                    string stopCmd;
+                    if (chamber.OperationState == ChamberOperationState.Calibrating)
+                    {
+                        stopCmd = $"Cali,{_selectedChamber},Stop\r\n";
+                        _waitingForCalibrationStopInVenting = true;
+                    }
+                    else
+                    {
+                        stopCmd = $"Measure,{_selectedChamber},Stop\r\n";
+                        _waitingForStopInVenting = true;
+                    }
+
+                    var cmdBytes = System.Text.Encoding.ASCII.GetBytes(stopCmd);
                     if (_tcpStream != null)
                     {
                         lock (_tcpWriteLock)
                         {
-                            _tcpStream.Write(stopCmd);
+                            _tcpStream.Write(cmdBytes);
                         }
-                        AppendLog($">> RGA: Measure,{_selectedChamber},Stop");
-                        _waitingForStopInVenting = true;
-
-                        // 按钮变为等待状态
-                        _btnV2NGAlarm.Text = "等待";
-                        _btnV2NGAlarm.BackColor = Color.Orange;
+                        AppendLog($">> RGA: {stopCmd.Trim()}");
                     }
                 }
                 catch (Exception ex)
