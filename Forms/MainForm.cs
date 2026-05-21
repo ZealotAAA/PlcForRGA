@@ -88,6 +88,8 @@ public class MainForm : Form
     private bool _waitingForStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private bool _waitingForCalibrationStopResponse = false; // 等待校准Stop指令响应
     private bool _waitingForCalibrationStopInVenting = false; // 抽真空阶段中止时等待OK响应
+    private DateTime _stopWaitDeadline = DateTime.MinValue; // Stop等待超时截止时间
+    private const int StopWaitTimeoutMs = 5000; // Stop等待超时时间（毫秒）
     private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
 
     // 循环测试相关
@@ -839,27 +841,24 @@ public class MainForm : Form
 
         _btnV2NGAlarm.Click += async (s, e) =>
         {
-            // 如果正在等待Stop响应，点击则取消等待并执行中止流程
+            // 如果正在等待Stop响应，说明之前的中止指令未收到响应
             if (_waitingForStopResponse)
             {
-                AppendLog("取消等待Stop响应，执行中止流程...");
-                await ExecuteStopProcedure();
+                AppendLog("正在等待Stop响应，请稍候...");
                 return;
             }
 
-            // 如果正在等待抽真空阶段的校准Stop响应，点击则取消等待
+            // 如果正在等待抽真空阶段的校准Stop响应
             if (_waitingForCalibrationStopInVenting)
             {
-                AppendLog("取消等待校准Stop响应，执行中止流程...");
-                await ExecuteCalibrationStopProcedure();
+                AppendLog("正在等待校准Stop响应，请稍候...");
                 return;
             }
 
-            // 如果正在等待抽真空阶段的测量Stop响应，点击则取消等待
+            // 如果正在等待抽真空阶段的测量Stop响应
             if (_waitingForStopInVenting)
             {
-                AppendLog("取消等待测量Stop响应，执行中止流程...");
-                await ExecuteStopProcedure();
+                AppendLog("正在等待测量Stop响应，请稍候...");
                 return;
             }
 
@@ -877,7 +876,8 @@ public class MainForm : Form
                             _tcpStream.Write(stopCmd);
                         }
                         AppendLog($">> RGA: Measure,{_selectedChamber},Stop");
-                        _waitingForStopResponse = true; // 标记等待Stop响应
+                        _waitingForStopResponse = true;
+                        _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
                         _btnV2NGAlarm.Text = "等待";
                         _btnV2NGAlarm.BackColor = Color.Orange;
                         return;
@@ -886,10 +886,8 @@ public class MainForm : Form
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
-                    // 发送失败时直接执行中止流程
-                    await ExecuteStopProcedure();
-                    return;
                 }
+                return;
             }
 
             // 如果腔体正在操作中（等待真空达到阈值阶段），点击则停止
@@ -912,6 +910,7 @@ public class MainForm : Form
                         _waitingForStopInVenting = true;
                     }
 
+                    _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
                     var cmdBytes = System.Text.Encoding.ASCII.GetBytes(stopCmd);
                     if (_tcpStream != null)
                     {
@@ -930,10 +929,8 @@ public class MainForm : Form
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
-                    // 发送失败时直接执行中止流程
-                    await ExecuteStopProcedure();
-                    return;
                 }
+                return;
             }
 
             // 开始测量前检查其他操作
@@ -969,19 +966,17 @@ public class MainForm : Form
         {
             var chamber = _gateway.GetChamber(_selectedChamber);
 
-            // 如果正在等待校准中止响应，点击则取消等待并执行中止流程
+            // 如果正在等待校准中止响应
             if (_waitingForCalibrationStopResponse)
             {
-                AppendLog("取消等待校准中止响应，执行中止流程...");
-                await ExecuteCalibrationStopProcedure();
+                AppendLog("正在等待校准中止响应，请稍候...");
                 return;
             }
 
-            // 如果正在等待抽真空阶段的校准Stop响应，点击则取消等待
+            // 如果正在等待抽真空阶段的校准Stop响应
             if (_waitingForCalibrationStopInVenting)
             {
-                AppendLog("取消等待校准Stop响应，执行中止流程...");
-                await ExecuteCalibrationStopProcedure();
+                AppendLog("正在等待校准Stop响应，请稍候...");
                 return;
             }
 
@@ -999,6 +994,7 @@ public class MainForm : Form
                         }
                         AppendLog($">> RGA: Cali,{_selectedChamber},Stop");
                         _waitingForCalibrationStopResponse = true;
+                        _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
                         _btnComplete.Text = "等待";
                         _btnComplete.BackColor = Color.Orange;
                         return;
@@ -1007,9 +1003,8 @@ public class MainForm : Form
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
-                    await ExecuteCalibrationStopProcedure();
-                    return;
                 }
+                return;
             }
 
             // 如果腔体正在校准抽真空阶段，点击则停止
@@ -1027,6 +1022,7 @@ public class MainForm : Form
                         }
                         AppendLog($">> RGA: Cali,{_selectedChamber},Stop");
                         _waitingForCalibrationStopInVenting = true;
+                        _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
 
                         // 按钮变为等待状态
                         _btnComplete.Text = "等待";
@@ -1037,10 +1033,8 @@ public class MainForm : Form
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
-                    // 发送失败时直接执行中止流程
-                    await ExecuteCalibrationStopProcedure();
-                    return;
                 }
+                return;
             }
 
             // 开始校准前检查其他操作
@@ -1316,6 +1310,40 @@ public class MainForm : Form
         finally
         {
             SafeInvoke(() => ResetMeasureButton());
+        }
+    }
+
+    /// <summary>
+    /// 检查Stop等待是否超时
+    /// </summary>
+    private void CheckStopWaitTimeout()
+    {
+        // 检查测量中止超时
+        if ((_waitingForStopResponse || _waitingForStopInVenting) && DateTime.Now > _stopWaitDeadline)
+        {
+            AppendLog("Stop等待超时(5s)，中止无效");
+            _waitingForStopResponse = false;
+            _waitingForStopInVenting = false;
+            SafeInvoke(() =>
+            {
+                _btnV2NGAlarm.Text = "测量";
+                _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+                _btnV2NGAlarm.Enabled = true;
+            });
+        }
+
+        // 检查校准中止超时
+        if ((_waitingForCalibrationStopResponse || _waitingForCalibrationStopInVenting) && DateTime.Now > _stopWaitDeadline)
+        {
+            AppendLog("校准Stop等待超时(5s)，中止无效");
+            _waitingForCalibrationStopResponse = false;
+            _waitingForCalibrationStopInVenting = false;
+            SafeInvoke(() =>
+            {
+                _btnComplete.Text = "校准";
+                _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
+                _btnComplete.Enabled = true;
+            });
         }
     }
 
@@ -1942,6 +1970,9 @@ public class MainForm : Form
         {
             while (!token.IsCancellationRequested && _tcpStream != null)
             {
+                // 检查Stop等待超时
+                CheckStopWaitTimeout();
+
                 if (_tcpStream.DataAvailable)
                 {
                     var bytesRead = await _tcpStream.ReadAsync(buffer, token);
