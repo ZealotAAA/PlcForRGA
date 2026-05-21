@@ -85,6 +85,7 @@ public class MainForm : Form
     private bool _isVentingInProgress = false; // 防止放气流程重复执行
     private CancellationTokenSource? _ventingCts; // 放气流程取消令牌
     private bool _waitingForStopResponse = false; // 等待Stop指令响应
+    private bool _waitingForStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private bool _waitingForCalibrationStopResponse = false; // 等待校准Stop指令响应
     private bool _waitingForCalibrationStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
@@ -878,12 +879,7 @@ public class MainForm : Form
             if (chamber.OperationState == ChamberOperationState.Measuring ||
                 chamber.OperationState == ChamberOperationState.Calibrating)
             {
-                // 停止测量
-                _gateway.StopMeasure(_selectedChamber);
-
                 // 通知 RGA 停止测量
-                _waitingForMeasureResponse = false;
-                _waitingForCalibrationResponse = false;
                 try
                 {
                     var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_selectedChamber},Stop\r\n");
@@ -894,30 +890,19 @@ public class MainForm : Form
                             _tcpStream.Write(stopCmd);
                         }
                         AppendLog($">> RGA: Measure,{_selectedChamber},Stop");
+                        _waitingForStopInVenting = true;
+
+                        // 按钮变为等待状态
+                        _btnV2NGAlarm.Text = "等待";
+                        _btnV2NGAlarm.BackColor = Color.Orange;
                     }
                 }
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    // 发送失败时直接执行中止流程
+                    await ExecuteStopProcedure();
                 }
-
-                // 按钮变回测量状态
-                _btnV2NGAlarm.Text = "测量";
-                _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
-
-                // 恢复其他按钮
-                _btnComplete.Enabled = true;
-                _btnMeasureStart.Enabled = true;
-                _btnCycleTest.Enabled = true;
-                _btnCycleSingleTest.Enabled = true;
-
-                // 关闭V1V3阀门后，等待0.5s，然后打开V3V10 2s，最后关闭V3V10
-                await Task.Delay(500);
-                _gateway.OpenVentingValves(_selectedChamber);
-                AppendLog($"放气 - 腔体{_selectedChamber} 打开V3V10阀门");
-                await Task.Delay(2000);
-                _gateway.CloseVentingValves(_selectedChamber);
-                AppendLog($"放气完成 - 腔体{_selectedChamber} 关闭V3V10阀门");
                 return;
             }
 
@@ -1178,6 +1163,7 @@ public class MainForm : Form
     {
         _waitingForMeasureResponse = false;
         _waitingForStopResponse = false;
+        _waitingForStopInVenting = false;
         _currentOperationType = "";
         _pendingChamberId = 0;
         _pendingCommand = "";
@@ -1956,7 +1942,7 @@ public class MainForm : Form
                 if (string.IsNullOrEmpty(trimmed)) continue;
 
                 // 检查是否正在等待Stop指令响应
-                if (_waitingForStopResponse)
+                if (_waitingForStopResponse || _waitingForStopInVenting)
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1965,6 +1951,7 @@ public class MainForm : Form
                             AppendLog($"<< RGA: OK - Stop指令响应，执行破空...");
                         });
                         _waitingForStopResponse = false;
+                        _waitingForStopInVenting = false;
                         _ = ExecuteStopProcedure();
                         continue;
                     }
@@ -1977,6 +1964,7 @@ public class MainForm : Form
                             _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
                         });
                         _waitingForStopResponse = false;
+                        _waitingForStopInVenting = false;
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
 
@@ -2398,6 +2386,7 @@ public class MainForm : Form
                 _waitingForMeasureResponse = false;
                 _waitingForCalibrationResponse = false;
                 _waitingForStopResponse = false;
+                _waitingForStopInVenting = false;
                 _waitingForCalibrationStopResponse = false;
                 _gateway.CloseAllValves();
 
