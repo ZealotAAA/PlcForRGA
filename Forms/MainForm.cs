@@ -1352,9 +1352,24 @@ public class MainForm : Form
         // 检查报警状态等待超时
         if (_waitingForAlarmStatusResponse && DateTime.Now > _alarmStatusWaitDeadline)
         {
-            AppendLog("报警状态等待超时(10s)，直接执行破空...");
-            _waitingForAlarmStatusResponse = false;
-            _ = ExecuteAlarmVentingProcedure();
+            AppendLog("报警状态等待超时(10s)，再次问询RGA状态...");
+            _alarmStatusWaitDeadline = DateTime.Now.AddMilliseconds(AlarmStatusWaitTimeoutMs);
+            try
+            {
+                var statusCmd = System.Text.Encoding.ASCII.GetBytes("Device,Status\r\n");
+                if (_tcpStream != null)
+                {
+                    lock (_tcpWriteLock)
+                    {
+                        _tcpStream.Write(statusCmd);
+                    }
+                    AppendLog(">> RGA: Device,Status");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Device,Status发送失败: {ex.Message}");
+            }
         }
     }
 
