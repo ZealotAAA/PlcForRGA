@@ -904,6 +904,12 @@ public class MainForm : Form
                 _btnV2NGAlarm.Text = "测量";
                 _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
 
+                // 恢复其他按钮
+                _btnComplete.Enabled = true;
+                _btnMeasureStart.Enabled = true;
+                _btnCycleTest.Enabled = true;
+                _btnCycleSingleTest.Enabled = true;
+
                 // 关闭V1V3阀门后，等待0.5s，然后打开V3V10 2s，最后关闭V3V10
                 await Task.Delay(500);
                 _gateway.OpenVentingValves(_selectedChamber);
@@ -1163,8 +1169,11 @@ public class MainForm : Form
         _btnV2NGAlarm.Text = "测量";
         _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
         _btnV2NGAlarm.Enabled = true;
-        // 恢复其他按钮
+        // 恢复所有其他按钮
         _btnComplete.Enabled = true;
+        _btnMeasureStart.Enabled = true;
+        _btnCycleTest.Enabled = true;
+        _btnCycleSingleTest.Enabled = true;
         _btnConnectCom.Enabled = true;
         _btnConnect.Enabled = true;
     }
@@ -1220,8 +1229,11 @@ public class MainForm : Form
         _btnComplete.Text = "校准";
         _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
         _btnComplete.Enabled = true;
-        // 恢复其他按钮
+        // 恢复所有其他按钮
         _btnV2NGAlarm.Enabled = true;
+        _btnMeasureStart.Enabled = true;
+        _btnCycleTest.Enabled = true;
+        _btnCycleSingleTest.Enabled = true;
         _btnConnectCom.Enabled = true;
         _btnConnect.Enabled = true;
     }
