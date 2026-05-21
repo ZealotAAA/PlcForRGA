@@ -973,6 +973,15 @@ public class MainForm : Form
                 return;
             }
 
+            // 如果正在等待抽真空阶段的校准Stop响应，点击则取消等待
+            if (_waitingForCalibrationStopInVenting)
+            {
+                AppendLog("取消等待校准Stop响应，执行中止流程...");
+                _waitingForCalibrationStopInVenting = false;
+                await ExecuteCalibrationStopProcedure();
+                return;
+            }
+
             // 如果正在校准（等待CaliEnd响应），点击则发送Stop指令
             if (_waitingForCalibrationResponse)
             {
