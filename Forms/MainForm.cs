@@ -1394,6 +1394,8 @@ public class MainForm : Form
                 _btnConnect.Enabled = false;
             });
 
+            // 停止测量
+            _gateway.StopMeasure(_selectedChamber);
             // 关闭所有阀门
             await Task.Run(() => _gateway.CloseValves(_selectedChamber), token);
 
@@ -1418,6 +1420,12 @@ public class MainForm : Form
         {
             _isVentingInProgress = false;
             _alarmTriggeredVenting = false;
+            _waitingForMeasureResponse = false;
+            _waitingForCalibrationResponse = false;
+            _pendingChamberId = 0;
+            _pendingCommand = "";
+            _currentOperationType = "";
+
             SafeInvoke(() =>
             {
                 // 恢复其他按钮
@@ -1429,6 +1437,9 @@ public class MainForm : Form
                 _btnComplete.Enabled = true;
                 _btnConnectCom.Enabled = true;
                 _btnConnect.Enabled = true;
+                _btnMeasureStart.Enabled = true;
+                _btnCycleTest.Enabled = true;
+                _btnCycleSingleTest.Enabled = true;
             });
 
             // 如果是循环测试，需要取消循环
