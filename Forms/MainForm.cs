@@ -94,6 +94,9 @@ public class MainForm : Form
     private DateTime _alarmStatusWaitDeadline = DateTime.MinValue; // 报警状态等待超时截止时间
     private const int AlarmStatusWaitTimeoutMs = 10000; // 报警状态等待超时时间（毫秒）
     private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
+    private string _pendingPostStatusAction = ""; // 收到Status后待执行的动作：StopMeasure, StopCali, Venting, CaliStop等
+    private DateTime _statusWaitDeadline = DateTime.MinValue; // OK/FAIL后状态等待超时截止时间
+    private const int StatusWaitTimeoutMs = 10000; // OK/FAIL后状态等待超时时间（毫秒）
 
     // 循环测试相关
     private Button _btnCycleTest = null!;
@@ -1388,6 +1391,37 @@ public class MainForm : Form
                 AppendLog($"Device,Status发送失败: {ex.Message}");
             }
         }
+
+        // 检查OK/FAIL后状态等待超时
+        if (!string.IsNullOrEmpty(_pendingPostStatusAction) && DateTime.Now > _statusWaitDeadline)
+        {
+            AppendLog("OK/FAIL后状态等待超时(10s)，再次问询RGA状态...");
+            _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+            SendDeviceStatusQuery();
+        }
+    }
+
+    /// <summary>
+    /// 发送Device,Status问询指令
+    /// </summary>
+    private void SendDeviceStatusQuery()
+    {
+        try
+        {
+            var statusCmd = System.Text.Encoding.ASCII.GetBytes("Device,Status\r\n");
+            if (_tcpStream != null)
+            {
+                lock (_tcpWriteLock)
+                {
+                    _tcpStream.Write(statusCmd);
+                }
+                AppendLog(">> RGA: Device,Status");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Device,Status发送失败: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -2153,25 +2187,22 @@ public class MainForm : Form
                     {
                         SafeInvoke(() =>
                         {
-                            AppendLog($"<< RGA: OK - Stop指令响应，执行破空...");
+                            AppendLog($"<< RGA: OK - Stop指令响应，问询RGA状态...");
                         });
-                        _waitingForStopResponse = false;
-                        _waitingForStopInVenting = false;
-                        _ = ExecuteStopProcedure();
+                        _pendingPostStatusAction = "StopMeasure";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
                         continue;
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
                         SafeInvoke(() =>
                         {
-                            AppendLog($"<< RGA: FAIL - Stop指令失败，关闭所有电磁阀");
-                            _btnV2NGAlarm.Text = "测量";
-                            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+                            AppendLog($"<< RGA: FAIL - Stop指令失败，问询RGA状态...");
                         });
-                        _waitingForStopResponse = false;
-                        _waitingForStopInVenting = false;
-                        _gateway.StopMeasure(_selectedChamber);
-                        _gateway.CloseAllValves();
+                        _pendingPostStatusAction = "StopMeasureFail";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
                         continue;
                     }
                 }
@@ -2228,13 +2259,10 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
-                        SafeInvoke(() =>
-                        {
-                            AppendLog($"<< RGA: FAIL - 对方忙碌，终止测量！");
-                            ResetMeasureButton();
-                            _gateway.CloseAllValves();
-                        });
-                        _ = VentingProcess("FAIL", "0", "对方忙碌");
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 对方忙碌，问询RGA状态..."));
+                        _pendingPostStatusAction = "MeasureFail";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
                         continue;
                     }
                     else if (trimmed.StartsWith("MeasEnd", StringComparison.OrdinalIgnoreCase))
@@ -2252,17 +2280,18 @@ public class MainForm : Form
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
-                        SafeInvoke(() => AppendLog($"<< RGA: OK"));
+                        SafeInvoke(() => AppendLog($"<< RGA: OK - 问询RGA状态..."));
                         if (_waitingForCalibrationStopResponse)
                         {
-                            _waitingForCalibrationStopResponse = false;
-                            _ = ExecuteCalibrationStopProcedure();
+                            _pendingPostStatusAction = "StopCali";
+                            _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                            SendDeviceStatusQuery();
                         }
                         else if (_waitingForCalibrationStopInVenting)
                         {
-                            // 抽真空阶段中止，等待OK后执行破空
-                            _waitingForCalibrationStopInVenting = false;
-                            _ = ExecuteCalibrationStopProcedure();
+                            _pendingPostStatusAction = "StopCali";
+                            _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                            SendDeviceStatusQuery();
                         }
                         else
                         {
@@ -2272,18 +2301,10 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
-                        SafeInvoke(() =>
-                        {
-                            AppendLog($"<< RGA: FAIL - 校准中止，关闭所有电磁阀");
-                            _btnComplete.Text = "校准";
-                            _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
-                        });
-                        _waitingForCalibrationResponse = false;
-                        _waitingForCalibrationStopResponse = false;
-                        _waitingForCalibrationStopInVenting = false;
-                        _gateway.StopMeasure(_selectedChamber);
-                        _gateway.CloseAllValves();
-                        SafeInvoke(() => ResetCalibrationButton());
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 校准中止，问询RGA状态..."));
+                        _pendingPostStatusAction = "StopCaliFail";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
                         continue;
                     }
                     else if (trimmed.StartsWith("CaliEnd", StringComparison.OrdinalIgnoreCase))
@@ -2317,6 +2338,54 @@ public class MainForm : Form
                         _gateway.CloseAllValves();
                         AppendLog($"RGA已进入Standby，执行破空...");
                         _ = ExecuteAlarmVentingProcedure();
+                        continue;
+                    }
+
+                    // OK/FAIL后等待状态响应
+                    if (!string.IsNullOrEmpty(_pendingPostStatusAction))
+                    {
+                        var action = _pendingPostStatusAction;
+                        _pendingPostStatusAction = "";
+
+                        switch (action)
+                        {
+                            case "StopMeasure":
+                                _waitingForStopResponse = false;
+                                _waitingForStopInVenting = false;
+                                _ = ExecuteStopProcedure();
+                                break;
+                            case "StopMeasureFail":
+                                _waitingForStopResponse = false;
+                                _waitingForStopInVenting = false;
+                                _gateway.StopMeasure(_selectedChamber);
+                                _gateway.CloseAllValves();
+                                SafeInvoke(() =>
+                                {
+                                    _btnV2NGAlarm.Text = "测量";
+                                    _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+                                });
+                                break;
+                            case "StopCali":
+                                _waitingForCalibrationStopResponse = false;
+                                _waitingForCalibrationStopInVenting = false;
+                                _ = ExecuteCalibrationStopProcedure();
+                                break;
+                            case "StopCaliFail":
+                                _waitingForCalibrationStopResponse = false;
+                                _waitingForCalibrationStopInVenting = false;
+                                _gateway.StopMeasure(_selectedChamber);
+                                _gateway.CloseAllValves();
+                                SafeInvoke(() =>
+                                {
+                                    _btnComplete.Text = "校准";
+                                    _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
+                                });
+                                break;
+                            case "MeasureFail":
+                                _gateway.CloseAllValves();
+                                _ = VentingProcess("FAIL", "0", "对方忙碌");
+                                break;
+                        }
                         continue;
                     }
 
