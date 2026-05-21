@@ -881,6 +881,9 @@ public class MainForm : Form
                         }
                         AppendLog($">> RGA: Measure,{_selectedChamber},Stop");
                         _waitingForStopResponse = true; // 标记等待Stop响应
+                        _btnV2NGAlarm.Text = "等待";
+                        _btnV2NGAlarm.BackColor = Color.Orange;
+                        return;
                     }
                 }
                 catch (Exception ex)
@@ -888,8 +891,8 @@ public class MainForm : Form
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
                     // 发送失败时直接执行中止流程
                     await ExecuteStopProcedure();
+                    return;
                 }
-                return;
             }
 
             // 如果腔体正在操作中（等待真空达到阈值阶段），点击则停止
@@ -920,6 +923,11 @@ public class MainForm : Form
                             _tcpStream.Write(cmdBytes);
                         }
                         AppendLog($">> RGA: {stopCmd.Trim()}");
+
+                        // 按钮变为等待状态
+                        _btnV2NGAlarm.Text = "等待";
+                        _btnV2NGAlarm.BackColor = Color.Orange;
+                        return;
                     }
                 }
                 catch (Exception ex)
@@ -927,8 +935,8 @@ public class MainForm : Form
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
                     // 发送失败时直接执行中止流程
                     await ExecuteStopProcedure();
+                    return;
                 }
-                return;
             }
 
             // 开始测量前检查其他操作
@@ -998,14 +1006,15 @@ public class MainForm : Form
                         _waitingForCalibrationStopResponse = true;
                         _btnComplete.Text = "等待";
                         _btnComplete.BackColor = Color.Orange;
+                        return;
                     }
                 }
                 catch (Exception ex)
                 {
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
                     await ExecuteCalibrationStopProcedure();
+                    return;
                 }
-                return;
             }
 
             // 如果腔体正在校准抽真空阶段，点击则停止
@@ -1027,6 +1036,7 @@ public class MainForm : Form
                         // 按钮变为等待状态
                         _btnComplete.Text = "等待";
                         _btnComplete.BackColor = Color.Orange;
+                        return;
                     }
                 }
                 catch (Exception ex)
@@ -1034,8 +1044,8 @@ public class MainForm : Form
                     AppendLog($"TCP发送Stop失败: {ex.Message}");
                     // 发送失败时直接执行中止流程
                     await ExecuteCalibrationStopProcedure();
+                    return;
                 }
-                return;
             }
 
             // 开始校准前检查其他操作
