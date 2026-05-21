@@ -119,6 +119,7 @@ public class MainForm : Form
         {
             _gateway.SetSynchronizationContext(SynchronizationContext.Current);
             AutoConnectCom();
+            AutoConnectRGA();
         };
     }
 
@@ -135,6 +136,38 @@ public class MainForm : Form
         catch (Exception ex)
         {
             AppendLog($"自动连接COM失败: {ex.Message}");
+        }
+    }
+
+    private async Task AutoConnectRGA()
+    {
+        await Task.Delay(1000); // 等待UI完全加载后连接
+        if (_isClientConnected)
+        {
+            AppendLog("RGA已连接，跳过自动连接");
+            return;
+        }
+        try
+        {
+            var ip = _txtServerIp.Text.Trim();
+            var port = int.Parse(_txtServerPort.Text.Trim());
+            AppendLog($"正在自动连接RGA {ip}:{port}...");
+            _tcpClient = new TcpClient();
+            _clientCts = new CancellationTokenSource();
+            await _tcpClient.ConnectAsync(ip, port);
+            _tcpStream = _tcpClient.GetStream();
+            _isClientConnected = true;
+            _btnConnect.Text = "断开";
+            _btnConnect.BackColor = Color.FromArgb(200, 80, 80);
+            _lblConnectStatus.Text = $"已连接: {ip}:{port}";
+            _lblConnectStatus.ForeColor = Color.Lime;
+            AppendLog($"RGA TCP已连接到 {ip}:{port}");
+            _ = ReadFromRGA(_clientCts.Token);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"RGA自动连接失败: {ex.Message}");
+            // 连接失败时保持UI状态不变
         }
     }
 
