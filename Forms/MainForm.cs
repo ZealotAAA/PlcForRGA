@@ -1863,7 +1863,24 @@ public class MainForm : Form
         AppendLog("正在停止循环测试...");
         _waitingForCycleTestStopResponse = true;
         _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
-        _gateway.StopMeasure(_currentCycleChamber);
+
+        if (_tcpStream != null)
+        {
+            try
+            {
+                var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_currentCycleChamber},Stop\r\n");
+                lock (_tcpWriteLock)
+                {
+                    _tcpStream.Write(stopCmd);
+                }
+                AppendLog($">> RGA: Measure,{_currentCycleChamber},Stop");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"TCP发送Stop失败: {ex.Message}");
+            }
+        }
+
         _gateway.CloseAllValves();
     }
 
@@ -2061,7 +2078,24 @@ public class MainForm : Form
         AppendLog("正在停止循环单测...");
         _waitingForSingleCycleTestStopResponse = true;
         _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
-        _gateway.StopMeasure(_selectedChamber);
+
+        if (_tcpStream != null)
+        {
+            try
+            {
+                var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Measure,{_selectedChamber},Stop\r\n");
+                lock (_tcpWriteLock)
+                {
+                    _tcpStream.Write(stopCmd);
+                }
+                AppendLog($">> RGA: Measure,{_selectedChamber},Stop");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"TCP发送Stop失败: {ex.Message}");
+            }
+        }
+
         _gateway.CloseAllValves();
     }
 
@@ -2522,7 +2556,6 @@ public class MainForm : Form
                                     continue;
                                 }
                                 _waitingForCycleTestStopResponse = false;
-                                _gateway.StopMeasure(_currentCycleChamber);
                                 _gateway.CloseAllValves();
                                 _ = VentingProcess("FAIL", "0", "循环测试终止");
                                 ResetCycleTestUI();
@@ -2537,7 +2570,6 @@ public class MainForm : Form
                                     continue;
                                 }
                                 _waitingForSingleCycleTestStopResponse = false;
-                                _gateway.StopMeasure(_selectedChamber);
                                 _gateway.CloseAllValves();
                                 _ = VentingProcess("FAIL", "0", "循环单测终止");
                                 ResetSingleCycleTestUI();
