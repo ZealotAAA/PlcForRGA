@@ -1000,6 +1000,20 @@ public class MainForm : Form
 
                 // 关闭阀门
                 _gateway.CloseAllValves();
+
+                // 破空放气
+                _gateway.OpenVentingValves(_selectedChamber);
+                AppendLog($"破空 - 腔体{_selectedChamber} 打开V3V10阀门");
+                await Task.Delay(2000);
+                _gateway.CloseVentingValves(_selectedChamber);
+                AppendLog($"破空完成 - 腔体{_selectedChamber} 关闭V3V10阀门");
+
+                // 恢复其他按钮
+                _btnV2NGAlarm.Enabled = true;
+                _btnMeasureStart.Enabled = true;
+                _btnCycleTest.Enabled = true;
+                _btnCycleSingleTest.Enabled = true;
+
                 AppendLog($"校准已停止");
                 return;
             }
