@@ -86,6 +86,7 @@ public class MainForm : Form
     private CancellationTokenSource? _ventingCts; // 放气流程取消令牌
     private bool _waitingForStopResponse = false; // 等待Stop指令响应
     private bool _waitingForCalibrationStopResponse = false; // 等待校准Stop指令响应
+    private bool _waitingForCalibrationStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
 
     // 循环测试相关
@@ -991,30 +992,30 @@ public class MainForm : Form
             // 如果腔体正在校准抽真空阶段，点击则停止
             if (chamber.OperationState == ChamberOperationState.Calibrating)
             {
-                // 停止校准
-                _gateway.StopMeasure(_selectedChamber);
+                // 先发送校准停止指令给RGA设备
+                try
+                {
+                    var stopCmd = System.Text.Encoding.ASCII.GetBytes($"Cali,{_selectedChamber},Stop\r\n");
+                    if (_tcpStream != null)
+                    {
+                        lock (_tcpWriteLock)
+                        {
+                            _tcpStream.Write(stopCmd);
+                        }
+                        AppendLog($">> RGA: Cali,{_selectedChamber},Stop");
+                        _waitingForCalibrationStopInVenting = true;
 
-                // 按钮恢复
-                _btnComplete.Text = "校准";
-                _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
-
-                // 关闭阀门
-                _gateway.CloseAllValves();
-
-                // 破空放气
-                _gateway.OpenVentingValves(_selectedChamber);
-                AppendLog($"破空 - 腔体{_selectedChamber} 打开V3V10阀门");
-                await Task.Delay(2000);
-                _gateway.CloseVentingValves(_selectedChamber);
-                AppendLog($"破空完成 - 腔体{_selectedChamber} 关闭V3V10阀门");
-
-                // 恢复其他按钮
-                _btnV2NGAlarm.Enabled = true;
-                _btnMeasureStart.Enabled = true;
-                _btnCycleTest.Enabled = true;
-                _btnCycleSingleTest.Enabled = true;
-
-                AppendLog($"校准已停止");
+                        // 按钮变为等待状态
+                        _btnComplete.Text = "等待";
+                        _btnComplete.BackColor = Color.Orange;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"TCP发送Stop失败: {ex.Message}");
+                    // 发送失败时直接执行中止流程
+                    await ExecuteCalibrationStopProcedure();
+                }
                 return;
             }
 
@@ -1237,6 +1238,7 @@ public class MainForm : Form
         _waitingForCalibrationResponse = false;
         _waitingForCalibrationStopResponse = false;
         _waitingForCalibrationStatusResult = false;
+        _waitingForCalibrationStopInVenting = false;
         _currentOperationType = "";
         _pendingChamberId = 0;
         _pendingCommand = "";
@@ -2057,7 +2059,7 @@ public class MainForm : Form
                 }
 
                 // 检查是否是校准指令响应
-                if (_waitingForCalibrationResponse || _waitingForCalibrationStopResponse)
+                if (_waitingForCalibrationResponse || _waitingForCalibrationStopResponse || _waitingForCalibrationStopInVenting)
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
@@ -2065,6 +2067,12 @@ public class MainForm : Form
                         if (_waitingForCalibrationStopResponse)
                         {
                             _waitingForCalibrationStopResponse = false;
+                            _ = ExecuteCalibrationStopProcedure();
+                        }
+                        else if (_waitingForCalibrationStopInVenting)
+                        {
+                            // 抽真空阶段中止，等待OK后执行破空
+                            _waitingForCalibrationStopInVenting = false;
                             _ = ExecuteCalibrationStopProcedure();
                         }
                         else
@@ -2083,6 +2091,7 @@ public class MainForm : Form
                         });
                         _waitingForCalibrationResponse = false;
                         _waitingForCalibrationStopResponse = false;
+                        _waitingForCalibrationStopInVenting = false;
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
                         SafeInvoke(() => ResetCalibrationButton());
