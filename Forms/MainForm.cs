@@ -914,6 +914,13 @@ public class MainForm : Form
                 return;
             }
 
+            // 开始测量前检查其他操作
+            if (_waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
+            {
+                AppendLog("其他操作正在进行中，请先停止");
+                return;
+            }
+
             // 更新真空阈值
             if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
             {
@@ -985,7 +992,13 @@ public class MainForm : Form
                 return;
             }
 
-            // 开始校准
+            // 开始校准前检查其他操作
+            if (_waitingForMeasureResponse || _isCycleTestRunning || _isSingleCycleRunning)
+            {
+                AppendLog("其他操作正在进行中，请先停止");
+                return;
+            }
+
             if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
             {
                 _gateway.VacuumThreshold = threshold;
@@ -1009,6 +1022,12 @@ public class MainForm : Form
             if (_tcpStream == null)
             {
                 AppendLog("请先连接RGA");
+                return;
+            }
+            // 检查是否有其他操作正在进行
+            if (_waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
+            {
+                AppendLog("其他操作正在进行中，请先停止");
                 return;
             }
             try
@@ -1341,6 +1360,13 @@ public class MainForm : Form
                 return;
             }
 
+            // 检查其他操作是否正在进行
+            if (_waitingForMeasureResponse || _waitingForCalibrationResponse || _isSingleCycleRunning)
+            {
+                AppendLog("其他操作正在进行中，请先停止");
+                return;
+            }
+
             // 更新真空阈值
             if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
             {
@@ -1555,6 +1581,13 @@ public class MainForm : Form
                 return;
             }
 
+            // 检查其他操作是否正在进行
+            if (_waitingForMeasureResponse || _waitingForCalibrationResponse || _isCycleTestRunning)
+            {
+                AppendLog("其他操作正在进行中，请先停止");
+                return;
+            }
+
             // 更新真空阈值
             if (TryParseVacuumThreshold(_txtVacuumThreshold.Text, out double threshold))
             {
@@ -1734,6 +1767,8 @@ public class MainForm : Form
         _btnV2NGAlarm.Enabled = enabled;
         _btnComplete.Enabled = enabled;
         _btnMeasureStart.Enabled = enabled;
+        _btnCycleTest.Enabled = enabled;
+        _btnCycleSingleTest.Enabled = enabled;
         _cmbChamberSelect.Enabled = enabled;
         _btnConnectCom.Enabled = enabled;
         _btnConnect.Enabled = enabled;
