@@ -843,7 +843,6 @@ public class MainForm : Form
             if (_waitingForStopResponse)
             {
                 AppendLog("取消等待Stop响应，执行中止流程...");
-                _waitingForStopResponse = false;
                 await ExecuteStopProcedure();
                 return;
             }
@@ -852,7 +851,6 @@ public class MainForm : Form
             if (_waitingForCalibrationStopInVenting)
             {
                 AppendLog("取消等待校准Stop响应，执行中止流程...");
-                _waitingForCalibrationStopInVenting = false;
                 await ExecuteCalibrationStopProcedure();
                 return;
             }
@@ -861,7 +859,6 @@ public class MainForm : Form
             if (_waitingForStopInVenting)
             {
                 AppendLog("取消等待测量Stop响应，执行中止流程...");
-                _waitingForStopInVenting = false;
                 await ExecuteStopProcedure();
                 return;
             }
@@ -976,7 +973,6 @@ public class MainForm : Form
             if (_waitingForCalibrationStopResponse)
             {
                 AppendLog("取消等待校准中止响应，执行中止流程...");
-                _waitingForCalibrationStopResponse = false;
                 await ExecuteCalibrationStopProcedure();
                 return;
             }
@@ -985,7 +981,6 @@ public class MainForm : Form
             if (_waitingForCalibrationStopInVenting)
             {
                 AppendLog("取消等待校准Stop响应，执行中止流程...");
-                _waitingForCalibrationStopInVenting = false;
                 await ExecuteCalibrationStopProcedure();
                 return;
             }
