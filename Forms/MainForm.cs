@@ -88,6 +88,8 @@ public class MainForm : Form
     private bool _waitingForStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private bool _waitingForCalibrationStopResponse = false; // 等待校准Stop指令响应
     private bool _waitingForCalibrationStopInVenting = false; // 抽真空阶段中止时等待OK响应
+    private bool _waitingForCycleTestStopResponse = false; // 等待循环测试Stop响应
+    private bool _waitingForSingleCycleTestStopResponse = false; // 等待循环单测Stop响应
     private DateTime _stopWaitDeadline = DateTime.MinValue; // Stop等待超时截止时间
     private const int StopWaitTimeoutMs = 5000; // Stop等待超时时间（毫秒）
     private bool _waitingForAlarmStatusResponse = false; // 报警后等待Device,Status响应
@@ -1402,6 +1404,22 @@ public class MainForm : Form
             });
         }
 
+        // 检查循环测试中止超时
+        if (_waitingForCycleTestStopResponse && DateTime.Now > _stopWaitDeadline)
+        {
+            AppendLog("循环测试Stop等待超时(5s)，中止无效");
+            _waitingForCycleTestStopResponse = false;
+            ResetCycleTestUI();
+        }
+
+        // 检查循环单测中止超时
+        if (_waitingForSingleCycleTestStopResponse && DateTime.Now > _stopWaitDeadline)
+        {
+            AppendLog("循环单测Stop等待超时(5s)，中止无效");
+            _waitingForSingleCycleTestStopResponse = false;
+            ResetSingleCycleTestUI();
+        }
+
         // 检查报警状态等待超时
         if (_waitingForAlarmStatusResponse && DateTime.Now > _alarmStatusWaitDeadline)
         {
@@ -1841,11 +1859,19 @@ public class MainForm : Form
         _cycleTestCts?.Dispose();
         _cycleTestCts = null;
 
-        // 停止当前腔体的测量
+        // 发送Stop命令并等待响应
+        AppendLog("正在停止循环测试...");
+        _waitingForCycleTestStopResponse = true;
+        _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         _gateway.StopMeasure(_currentCycleChamber);
         _gateway.CloseAllValves();
+    }
 
-        // 恢复UI状态
+    /// <summary>
+    /// 恢复循环测试UI状态（收到Standby后调用）
+    /// </summary>
+    private void ResetCycleTestUI()
+    {
         SafeInvoke(() =>
         {
             _btnCycleTest.Text = "循环测试";
@@ -2031,14 +2057,19 @@ public class MainForm : Form
         _singleCycleCts?.Dispose();
         _singleCycleCts = null;
 
-        // 停止当前腔体的测量
+        // 发送Stop命令并等待响应
+        AppendLog("正在停止循环单测...");
+        _waitingForSingleCycleTestStopResponse = true;
+        _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         _gateway.StopMeasure(_selectedChamber);
         _gateway.CloseAllValves();
+    }
 
-        // 执行破空动作
-        _ = VentingProcess("FAIL", "0", "循环单测终止");
-
-        // 恢复UI状态
+    /// <summary>
+    /// 恢复循环单测UI状态（收到Standby后调用）
+    /// </summary>
+    private void ResetSingleCycleTestUI()
+    {
         SafeInvoke(() =>
         {
             _btnCycleSingleTest.Text = "循环单测";
@@ -2241,6 +2272,50 @@ public class MainForm : Form
                     }
                 }
 
+                // 检查是否正在等待循环测试Stop指令响应
+                if (_waitingForCycleTestStopResponse)
+                {
+                    if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SafeInvoke(() => AppendLog($"<< RGA: OK - 循环测试Stop响应，问询RGA状态..."));
+                        _pendingPostStatusAction = "CycleTestStop";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
+                        continue;
+                    }
+                    else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 循环测试Stop失败，关闭阀门并问询状态..."));
+                        _gateway.CloseAllValves();
+                        _pendingPostStatusAction = "CycleTestStopFail";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
+                        continue;
+                    }
+                }
+
+                // 检查是否正在等待循环单测Stop指令响应
+                if (_waitingForSingleCycleTestStopResponse)
+                {
+                    if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SafeInvoke(() => AppendLog($"<< RGA: OK - 循环单测Stop响应，问询RGA状态..."));
+                        _pendingPostStatusAction = "SingleCycleTestStop";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
+                        continue;
+                    }
+                    else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 循环单测Stop失败，关闭阀门并问询状态..."));
+                        _gateway.CloseAllValves();
+                        _pendingPostStatusAction = "SingleCycleTestStopFail";
+                        _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                        SendDeviceStatusQuery();
+                        continue;
+                    }
+                }
+
                 // 紧急终止：如果正在测量/校准/循环测试过程中收到 VacuumError 或 V2NG，问询状态后执行破空
                 if (_waitingForMeasureResponse || _waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
                 {
@@ -2436,6 +2511,36 @@ public class MainForm : Form
                                 {
                                     _ = ExecuteStopProcedure();
                                 }
+                                break;
+                            case "CycleTestStop":
+                            case "CycleTestStopFail":
+                                if (!status.Equals("Standby", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _pendingPostStatusAction = action;
+                                    _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                                    AppendLog($"RGA状态: {status}，等待Standby...");
+                                    continue;
+                                }
+                                _waitingForCycleTestStopResponse = false;
+                                _gateway.StopMeasure(_currentCycleChamber);
+                                _gateway.CloseAllValves();
+                                _ = VentingProcess("FAIL", "0", "循环测试终止");
+                                ResetCycleTestUI();
+                                break;
+                            case "SingleCycleTestStop":
+                            case "SingleCycleTestStopFail":
+                                if (!status.Equals("Standby", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _pendingPostStatusAction = action;
+                                    _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                                    AppendLog($"RGA状态: {status}，等待Standby...");
+                                    continue;
+                                }
+                                _waitingForSingleCycleTestStopResponse = false;
+                                _gateway.StopMeasure(_selectedChamber);
+                                _gateway.CloseAllValves();
+                                _ = VentingProcess("FAIL", "0", "循环单测终止");
+                                ResetSingleCycleTestUI();
                                 break;
                         }
                         continue;
