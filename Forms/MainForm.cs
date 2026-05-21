@@ -2198,7 +2198,13 @@ public class MainForm : Form
                     {
                         SafeInvoke(() =>
                         {
-                            AppendLog($"<< RGA: FAIL - Stop指令失败，问询RGA状态...");
+                            AppendLog($"<< RGA: FAIL - Stop指令失败，关闭阀门并问询状态...");
+                        });
+                        _gateway.CloseAllValves();
+                        SafeInvoke(() =>
+                        {
+                            _btnV2NGAlarm.Text = "测量";
+                            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
                         });
                         _pendingPostStatusAction = "StopMeasureFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
@@ -2259,7 +2265,9 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
-                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 对方忙碌，问询RGA状态..."));
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 对方忙碌，关闭阀门并问询状态..."));
+                        _gateway.CloseAllValves();
+                        SafeInvoke(() => ResetMeasureButton());
                         _pendingPostStatusAction = "MeasureFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
                         SendDeviceStatusQuery();
@@ -2301,7 +2309,13 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
-                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 校准中止，问询RGA状态..."));
+                        SafeInvoke(() => AppendLog($"<< RGA: FAIL - 校准中止，关闭阀门并问询状态..."));
+                        _gateway.CloseAllValves();
+                        SafeInvoke(() =>
+                        {
+                            _btnComplete.Text = "校准";
+                            _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
+                        });
                         _pendingPostStatusAction = "StopCaliFail";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
                         SendDeviceStatusQuery();
@@ -2350,40 +2364,56 @@ public class MainForm : Form
                         switch (action)
                         {
                             case "StopMeasure":
+                            case "StopCali":
+                                // OK后也等RGA进入Standby再执行破空
+                                if (!status.Equals("Standby", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _pendingPostStatusAction = action;
+                                    _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                                    AppendLog($"RGA状态: {status}，等待Standby...");
+                                    continue;
+                                }
                                 _waitingForStopResponse = false;
                                 _waitingForStopInVenting = false;
+                                _waitingForCalibrationStopResponse = false;
+                                _waitingForCalibrationStopInVenting = false;
+                                _gateway.CloseAllValves();
                                 _ = ExecuteStopProcedure();
                                 break;
                             case "StopMeasureFail":
+                            case "StopCaliFail":
+                            case "MeasureFail":
+                                // FAIL后也等RGA进入Standby再执行破空
+                                if (!status.Equals("Standby", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // 还没到Standby，继续等待
+                                    _pendingPostStatusAction = action;
+                                    _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
+                                    AppendLog($"RGA状态: {status}，等待Standby...");
+                                    continue;
+                                }
+                                // RGA已进入Standby，执行破空
                                 _waitingForStopResponse = false;
                                 _waitingForStopInVenting = false;
+                                _waitingForCalibrationStopResponse = false;
+                                _waitingForCalibrationStopInVenting = false;
                                 _gateway.StopMeasure(_selectedChamber);
                                 _gateway.CloseAllValves();
                                 SafeInvoke(() =>
                                 {
                                     _btnV2NGAlarm.Text = "测量";
                                     _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
-                                });
-                                break;
-                            case "StopCali":
-                                _waitingForCalibrationStopResponse = false;
-                                _waitingForCalibrationStopInVenting = false;
-                                _ = ExecuteCalibrationStopProcedure();
-                                break;
-                            case "StopCaliFail":
-                                _waitingForCalibrationStopResponse = false;
-                                _waitingForCalibrationStopInVenting = false;
-                                _gateway.StopMeasure(_selectedChamber);
-                                _gateway.CloseAllValves();
-                                SafeInvoke(() =>
-                                {
                                     _btnComplete.Text = "校准";
                                     _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
                                 });
-                                break;
-                            case "MeasureFail":
-                                _gateway.CloseAllValves();
-                                _ = VentingProcess("FAIL", "0", "对方忙碌");
+                                if (action == "MeasureFail")
+                                {
+                                    _ = VentingProcess("FAIL", "0", "对方忙碌");
+                                }
+                                else
+                                {
+                                    _ = ExecuteStopProcedure();
+                                }
                                 break;
                         }
                         continue;
