@@ -934,6 +934,12 @@ public class MainForm : Form
             _btnV2NGAlarm.Text = "中止";
             _btnV2NGAlarm.BackColor = Color.Red;
 
+            // 禁用其他操作按钮
+            _btnComplete.Enabled = false;
+            _btnMeasureStart.Enabled = false;
+            _btnCycleTest.Enabled = false;
+            _btnCycleSingleTest.Enabled = false;
+
             AppendLog($"测量开始 - 腔体{_selectedChamber} 目标真空度: < {_gateway.VacuumThreshold:E1} mbar");
         };
 
@@ -1012,6 +1018,12 @@ public class MainForm : Form
             // 按钮变为校准中
             _btnComplete.Text = "中止";
             _btnComplete.BackColor = Color.Red;
+
+            // 禁用其他操作按钮
+            _btnV2NGAlarm.Enabled = false;
+            _btnMeasureStart.Enabled = false;
+            _btnCycleTest.Enabled = false;
+            _btnCycleSingleTest.Enabled = false;
 
             AppendLog($"校准开始 - 腔体{_selectedChamber} 目标真空度: < {_gateway.VacuumThreshold:E1} mbar");
         };
@@ -1561,9 +1573,10 @@ public class MainForm : Form
             // 恢复其他按钮
             SetCycleTestControlsEnabled(true);
 
-            // 重置测量按钮状态
+            // 恢复测量按钮
             _btnV2NGAlarm.Text = "测量";
             _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+            _btnV2NGAlarm.Enabled = true;
         });
     }
 
@@ -1753,9 +1766,10 @@ public class MainForm : Form
             // 恢复其他按钮
             SetCycleTestControlsEnabled(true);
 
-            // 重置测量按钮状态
+            // 恢复测量按钮
             _btnV2NGAlarm.Text = "测量";
             _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+            _btnV2NGAlarm.Enabled = true;
         });
     }
 
