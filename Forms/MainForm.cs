@@ -90,6 +90,9 @@ public class MainForm : Form
     private bool _waitingForCalibrationStopInVenting = false; // 抽真空阶段中止时等待OK响应
     private DateTime _stopWaitDeadline = DateTime.MinValue; // Stop等待超时截止时间
     private const int StopWaitTimeoutMs = 5000; // Stop等待超时时间（毫秒）
+    private bool _waitingForAlarmStatusResponse = false; // 报警后等待Device,Status响应
+    private DateTime _alarmStatusWaitDeadline = DateTime.MinValue; // 报警状态等待超时截止时间
+    private const int AlarmStatusWaitTimeoutMs = 10000; // 报警状态等待超时时间（毫秒）
     private bool _alarmTriggeredVenting = false; // 报警触发的放气，避免循环测试重复放气
 
     // 循环测试相关
@@ -1345,6 +1348,95 @@ public class MainForm : Form
                 _btnComplete.Enabled = true;
             });
         }
+
+        // 检查报警状态等待超时
+        if (_waitingForAlarmStatusResponse && DateTime.Now > _alarmStatusWaitDeadline)
+        {
+            AppendLog("报警状态等待超时(10s)，直接执行破空...");
+            _waitingForAlarmStatusResponse = false;
+            _ = ExecuteAlarmVentingProcedure();
+        }
+    }
+
+    /// <summary>
+    /// 报警触发的破空流程：等待RGA进入Standby后执行破空
+    /// </summary>
+    private async Task ExecuteAlarmVentingProcedure()
+    {
+        // 取消之前的放气流程
+        _ventingCts?.Cancel();
+        _ventingCts = new CancellationTokenSource();
+        var token = _ventingCts.Token;
+
+        try
+        {
+            SafeInvoke(() =>
+            {
+                // 禁用其他按钮
+                _btnV2NGAlarm.Enabled = false;
+                _btnComplete.Enabled = false;
+                _btnConnectCom.Enabled = false;
+                _btnConnect.Enabled = false;
+            });
+
+            // 关闭所有阀门
+            await Task.Run(() => _gateway.CloseValves(_selectedChamber), token);
+
+            // 打开V3V10阀门破空
+            await Task.Run(() => _gateway.OpenV3V10Valves(_selectedChamber), token);
+            AppendLog($"破空 - 腔体{_selectedChamber} 打开V3V10阀门");
+            await Task.Delay(3000, token);
+
+            // 关闭V3V10阀门
+            await Task.Run(() => _gateway.CloseVentingValves(_selectedChamber), token);
+            AppendLog($"破空完成 - 腔体{_selectedChamber} 关闭V3V10阀门");
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog("破空流程已取消");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"破空流程异常: {ex.Message}");
+        }
+        finally
+        {
+            _isVentingInProgress = false;
+            _alarmTriggeredVenting = false;
+            SafeInvoke(() =>
+            {
+                // 恢复其他按钮
+                _btnV2NGAlarm.Text = "测量";
+                _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+                _btnV2NGAlarm.Enabled = true;
+                _btnComplete.Text = "校准";
+                _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
+                _btnComplete.Enabled = true;
+                _btnConnectCom.Enabled = true;
+                _btnConnect.Enabled = true;
+            });
+
+            // 如果是循环测试，需要取消循环
+            if (_isCycleTestRunning)
+            {
+                AppendLog("循环测试已终止！");
+                _cycleTestCts?.Cancel();
+            }
+            else if (_isSingleCycleRunning)
+            {
+                AppendLog("循环单测已终止！");
+                _isSingleCycleRunning = false;
+                _singleCycleCts?.Cancel();
+                SafeInvoke(() =>
+                {
+                    _btnCycleSingleTest.Text = "循环单测";
+                    _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
+                    _lblCycleTestStatus.Text = "已停止";
+                    _lblCycleTestStatus.ForeColor = Color.Gray;
+                    SetCycleTestControlsEnabled(true);
+                });
+            }
+        }
     }
 
     /// <summary>
@@ -2041,7 +2133,7 @@ public class MainForm : Form
                     }
                 }
 
-                // 紧急终止：如果正在测量/校准/循环测试过程中收到 VacuumError 或 V2NG，立刻终止
+                // 紧急终止：如果正在测量/校准/循环测试过程中收到 VacuumError 或 V2NG，问询状态后执行破空
                 if (_waitingForMeasureResponse || _waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
                 {
                     if (trimmed.Equals("VacuumError", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("V2NG", StringComparison.OrdinalIgnoreCase))
@@ -2049,33 +2141,35 @@ public class MainForm : Form
                         // 取消等待状态
                         _waitingForMeasureResponse = false;
                         _waitingForCalibrationResponse = false;
-                        
+                        _alarmTriggeredVenting = true;
+
                         SafeInvoke(() =>
                         {
-                            AppendLog($"<< RGA: {trimmed} - 正在终止当前操作！");
+                            AppendLog($"<< RGA: {trimmed} - 正在终止当前操作，询问RGA状态...");
                             ResetMeasureButton();
                             ResetCalibrationButton();
-                            _gateway.CloseAllValves();
                         });
-                        
-                        // 如果是循环测试，需要取消循环
-                        if (_isCycleTestRunning)
+
+                        // 问询RGA设备状态，等待Standby后再执行破空
+                        _waitingForAlarmStatusResponse = true;
+                        _alarmStatusWaitDeadline = DateTime.Now.AddMilliseconds(AlarmStatusWaitTimeoutMs);
+                        try
                         {
-                            AppendLog("循环测试已终止！");
-                            _cycleTestCts?.Cancel();
+                            var statusCmd = System.Text.Encoding.ASCII.GetBytes("Device,Status\r\n");
+                            if (_tcpStream != null)
+                            {
+                                lock (_tcpWriteLock)
+                                {
+                                    _tcpStream.Write(statusCmd);
+                                }
+                                AppendLog(">> RGA: Device,Status");
+                            }
                         }
-                        else if (_isSingleCycleRunning)
+                        catch (Exception ex)
                         {
-                            AppendLog("循环单测已终止！");
-                            _isSingleCycleRunning = false; // 必须设置标志
-                            _singleCycleCts?.Cancel();
-                            // 重置循环单测按钮
-                            _btnCycleSingleTest.Text = "循环单测";
-                            _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
-                            _lblCycleTestStatus.Text = "已停止";
-                            _lblCycleTestStatus.ForeColor = Color.Gray;
-                            // 恢复其他按钮
-                            SetCycleTestControlsEnabled(true);
+                            AppendLog($"Device,Status发送失败: {ex.Message}");
+                            _waitingForAlarmStatusResponse = false;
+                            _gateway.CloseAllValves();
                         }
                         continue;
                     }
@@ -2172,6 +2266,16 @@ public class MainForm : Form
                     var pressure = dataParts[3].Trim();
                     var failReason = dataParts[4].Trim();
                     var endTime = dataParts[5].Trim();
+
+                    // 报警后等待Standby状态
+                    if (_waitingForAlarmStatusResponse && status.Equals("Standby", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _waitingForAlarmStatusResponse = false;
+                        _gateway.CloseAllValves();
+                        AppendLog($"RGA已进入Standby，执行破空...");
+                        _ = ExecuteAlarmVentingProcedure();
+                        continue;
+                    }
 
                     // 更新UI标签（需要线程安全）
                     SafeInvoke(() =>
