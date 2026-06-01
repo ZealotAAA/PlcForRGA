@@ -1,4 +1,4 @@
-using PlcSimulator.Models;
+﻿using PlcSimulator.Models;
 using PlcSimulator.Services;
 using System.Net.Sockets;
 using System.Net;
@@ -57,6 +57,8 @@ public class MainForm : Form
     // 指标 - 上行状态
     private Label _lblDeviceStatus = null!;
     private Label _lblP3Vacuum = null!;
+    private ComboBox _cmbVacuumSelect = null!; // 真空值选择 P1/P2/P3/P4
+    private int _selectedVacuumIndex = 2; // 选中的真空值索引（默认P3）
     private Label _lblTestResult = null!;
     private Label _lblTestPressure = null!;
     private Label _lblFailReason = null!;
@@ -75,6 +77,7 @@ public class MainForm : Form
     private bool _waitingForCalibrationResponse = false; // 等待校准响应
     private bool _waitingForDeviceStatusResult = false; // MeasEnd后等待Device,Status结果
     private bool _waitingForCalibrationStatusResult = false; // CaliEnd后等待Device,Status结果
+    private bool _manualStatusQuery = false; // 是否为手动查询（循环测试期间手动查询RGA）
     private string _currentOperationType = ""; // 当前操作类型：Measure 或 Cali
     private int _pendingChamberId = 0; // 等待 Standby 后待发送的腔体号
     private string _pendingCommand = ""; // 等待 Standby 后待发送的命令
@@ -92,6 +95,7 @@ public class MainForm : Form
     private bool _waitingForSingleCycleTestStopResponse = false; // 等待循环单测Stop响应
     private DateTime _stopWaitDeadline = DateTime.MinValue; // Stop等待超时截止时间
     private const int StopWaitTimeoutMs = 5000; // Stop等待超时时间（毫秒）
+    private bool _valvesClosedOnTimeout = false; // 超时时是否已关闭阀门
     private bool _waitingForAlarmStatusResponse = false; // 报警后等待Device,Status响应
     private DateTime _alarmStatusWaitDeadline = DateTime.MinValue; // 报警状态等待超时截止时间
     private const int AlarmStatusWaitTimeoutMs = 10000; // 报警状态等待超时时间（毫秒）
@@ -103,6 +107,7 @@ public class MainForm : Form
     // 循环测试相关
     private Button _btnCycleTest = null!;
     private Button _btnCycleSingleTest = null!; // 循环单测按钮
+    private Button _btnManualReset = null!; // 手动重置按钮
     private bool _isSingleCycleRunning = false; // 循环单测是否运行中
     private CancellationTokenSource? _singleCycleCts; // 循环单测取消令牌
     private int _singleCycleCount = 0; // 循环单测次数
@@ -130,10 +135,29 @@ public class MainForm : Form
         await Task.Delay(500); // 等待UI完全加载
         try
         {
-            const string portName = "COM3";
             const int baudRate = 115200;
-            _gateway.Hardware.Connect(portName, baudRate);
-            AppendLog($"自动连接 {portName} @ {baudRate}bps");
+            var ports = _gateway.Hardware.GetAvailablePorts();
+
+            foreach (var portName in ports.OrderBy(p => int.TryParse(p.Replace("COM", ""), out var n) ? n : 999))
+            {
+                // 跳过大于20的COM口（减少扫描时间）
+                if (!int.TryParse(portName.Replace("COM", ""), out var portNum) || portNum > 20)
+                    continue;
+
+                AppendLog($"正在检测 {portName}...");
+
+                if (_gateway.Hardware.Connect(portName, baudRate))
+                {
+                    AppendLog($"自动连接成功: {portName} @ {baudRate}bps");
+                    return;
+                }
+                else
+                {
+                    AppendLog($"{portName} 不是RGA设备或无响应");
+                }
+            }
+
+            AppendLog("未检测到RGA设备，请手动选择串口");
         }
         catch (Exception ex)
         {
@@ -321,7 +345,7 @@ public class MainForm : Form
             DropDownStyle = ComboBoxStyle.DropDownList,
             Font = new Font("Microsoft YaHei UI", 10F)
         };
-        _cmbComPort.Items.AddRange(new[] { "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7" });
+        _cmbComPort.Items.AddRange(Enumerable.Range(1, 20).Select(i => $"COM{i}").ToArray());
         _cmbComPort.SelectedIndex = 2; // COM3
 
         // 波特率
@@ -436,6 +460,19 @@ public class MainForm : Form
             FlatStyle = FlatStyle.Flat
         };
 
+        // 手动重置按钮
+        _btnManualReset = new Button
+        {
+            Text = "手动重置",
+            Top = 130,
+            Left = 320,
+            Width = 100,
+            Height = 32,
+            BackColor = Color.FromArgb(128, 128, 128),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat
+        };
+
         // 循环测试状态标签
         _lblCycleTestStatus = new Label
         {
@@ -462,7 +499,7 @@ public class MainForm : Form
             title, comLabel, _cmbComPort, baudLabel, _cmbBaudRate,
             _btnConnectCom, _lblComStatus,
             chamberLabel, _cmbChamberSelect, _btnV2NGAlarm, _btnComplete, _btnMeasureStart,
-            _btnCycleTest, _btnCycleSingleTest, _lblCycleTestStatus,
+            _btnCycleTest, _btnCycleSingleTest, _btnManualReset, _lblCycleTestStatus,
             vacuumLabel, _txtVacuumThreshold, vacuumUnit
         });
 
@@ -487,8 +524,8 @@ public class MainForm : Form
             BackColor = Color.Transparent
         };
 
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));  // 标题行
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));  // 间距
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));  // 标题行
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));  // 间距
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));  // 第一行指标
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));  // 间距
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));  // 第二行指标
@@ -526,7 +563,7 @@ public class MainForm : Form
 
         var lblStatusTitle = new Label { Text = "设备状态", Font = new Font("Microsoft YaHei UI", 10F), ForeColor = Color.FromArgb(150, 150, 150), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         var lblStatusValue = new Label { Text = "", Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold), ForeColor = Color.Lime, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-        var lblP3Title = new Label { Text = "P3真空值", Font = new Font("Microsoft YaHei UI", 10F), ForeColor = Color.FromArgb(150, 150, 150), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        var lblP3Title = new Label { Text = "真空值", Font = new Font("Microsoft YaHei UI", 10F), ForeColor = Color.FromArgb(150, 150, 150), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         var lblP3Value = new Label { Text = "", Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold), ForeColor = Color.Lime, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         var sp1_1 = new Label { BackColor = Color.Transparent, Dock = DockStyle.Fill };
         var sp1_2 = new Label { BackColor = Color.Transparent, Dock = DockStyle.Fill };
@@ -643,9 +680,9 @@ public class MainForm : Form
             BackColor = Color.Transparent
         };
 
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));  // 标题行
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));   // 间距
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));   // 指标行
 
         // 标题
         var title = new Label
@@ -732,21 +769,56 @@ public class MainForm : Form
             Padding = new Padding(15)
         };
 
+        // 标题行布局（标题 + 下拉框）
+        var titleLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 45,
+            BackColor = Color.Transparent,
+            ColumnCount = 3,
+            RowCount = 1,
+            Padding = new Padding(0, 5, 0, 15)
+        };
+        titleLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150)); // 标题（最小宽度）
+        titleLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 20)); // 间距
+        titleLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));   // 下拉框
+
         var title = new Label
         {
             Text = "腔体状态",
-            Dock = DockStyle.Top,
             Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold),
             ForeColor = Color.FromArgb(180, 180, 0),
-            Padding = new Padding(0, 5, 0, 15)
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Width = 150
         };
+
+        _cmbVacuumSelect = new ComboBox
+        {
+            Anchor = AnchorStyles.Top,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(30, 30, 30),
+            ForeColor = Color.Lime,
+            Font = new Font("Microsoft YaHei UI", 9F),
+            Items = { "P1", "P2", "P3", "P4" },
+            SelectedIndex = 2 // 默认选择P3
+        };
+        _cmbVacuumSelect.SelectedIndexChanged += (s, e) =>
+        {
+            _selectedVacuumIndex = _cmbVacuumSelect.SelectedIndex;
+            _gateway.SelectedVacuumIndex = _selectedVacuumIndex;
+        };
+
+        titleLayout.Controls.Add(title, 0, 0);
+        titleLayout.Controls.Add(_cmbVacuumSelect, 2, 0);
 
         _pnlChambers = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
 
         InitializeChamberPanels();
 
         panel.Controls.Add(_pnlChambers);
-        panel.Controls.Add(title);
+        panel.Controls.Add(titleLayout);
 
         return panel;
     }
@@ -1003,9 +1075,8 @@ public class MainForm : Form
             _btnV2NGAlarm.Text = "中止";
             _btnV2NGAlarm.BackColor = Color.Red;
 
-            // 禁用其他操作按钮
+            // 禁用其他操作按钮（查询RGA按钮保持可用）
             _btnComplete.Enabled = false;
-            _btnMeasureStart.Enabled = false;
             _btnCycleTest.Enabled = false;
             _btnCycleSingleTest.Enabled = false;
 
@@ -1116,27 +1187,20 @@ public class MainForm : Form
             _btnComplete.Text = "中止";
             _btnComplete.BackColor = Color.Red;
 
-            // 禁用其他操作按钮
+            // 禁用其他操作按钮（查询RGA按钮保持可用）
             _btnV2NGAlarm.Enabled = false;
-            _btnMeasureStart.Enabled = false;
             _btnCycleTest.Enabled = false;
             _btnCycleSingleTest.Enabled = false;
 
             AppendLog($"校准开始 - 腔体{_selectedChamber} 目标真空度: < {_gateway.VacuumThreshold:E1} mbar");
         };
 
-        // 查询RGA状态按钮：发送 Device,Status
+        // 查询RGA状态按钮：发送 Device,Status（任何时刻可用）
         _btnMeasureStart.Click += (s, e) =>
         {
             if (_tcpStream == null)
             {
                 AppendLog("请先连接RGA");
-                return;
-            }
-            // 检查是否有其他操作正在进行
-            if (_waitingForCalibrationResponse || _isCycleTestRunning || _isSingleCycleRunning)
-            {
-                AppendLog("其他操作正在进行中，请先停止");
                 return;
             }
             try
@@ -1147,6 +1211,8 @@ public class MainForm : Form
                     _tcpStream.Write(cmd);
                 }
                 AppendLog(">> RGA: Device,Status");
+                // 标记为手动查询
+                _manualStatusQuery = true;
             }
             catch (Exception ex)
             {
@@ -1159,6 +1225,9 @@ public class MainForm : Form
 
         // 循环单测按钮
         _btnCycleSingleTest.Click += async (s, e) => await ToggleSingleCycleTest();
+
+        // 手动重置按钮
+        _btnManualReset.Click += (s, e) => ManualReset();
 
         // Gateway事件
         // 注：OnLogMessage 已移除，只打印TCP指令（>> RGA: / << RGA:）
@@ -1255,6 +1324,7 @@ public class MainForm : Form
         _waitingForMeasureResponse = false;
         _waitingForStopResponse = false;
         _waitingForStopInVenting = false;
+        _valvesClosedOnTimeout = false;
         _currentOperationType = "";
         _pendingChamberId = 0;
         _pendingCommand = "";
@@ -1316,6 +1386,7 @@ public class MainForm : Form
         _waitingForCalibrationStopResponse = false;
         _waitingForCalibrationStatusResult = false;
         _waitingForCalibrationStopInVenting = false;
+        _valvesClosedOnTimeout = false;
         _currentOperationType = "";
         _pendingChamberId = 0;
         _pendingCommand = "";
@@ -1337,8 +1408,11 @@ public class MainForm : Form
     private async Task ExecuteStopProcedure()
     {
         _waitingForStopResponse = false;
+        _waitingForStopInVenting = false;
         _waitingForMeasureResponse = false;
         _waitingForCalibrationResponse = false;
+        _waitingForCalibrationStopResponse = false;
+        _waitingForCalibrationStopInVenting = false;
 
         try
         {
@@ -1376,48 +1450,52 @@ public class MainForm : Form
     /// </summary>
     private void CheckStopWaitTimeout()
     {
-        // 检查测量中止超时
+        // 检查测量中止超时 - 5秒内无响应则关闭阀门，继续等待
         if ((_waitingForStopResponse || _waitingForStopInVenting) && DateTime.Now > _stopWaitDeadline)
         {
-            AppendLog("Stop等待超时(5s)，中止无效");
-            _waitingForStopResponse = false;
-            _waitingForStopInVenting = false;
-            SafeInvoke(() =>
+            if (!_valvesClosedOnTimeout)
             {
-                _btnV2NGAlarm.Text = "测量";
-                _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
-                _btnV2NGAlarm.Enabled = true;
-            });
+                AppendLog("Stop等待超时(5s)，先关闭阀门，继续等待响应...");
+                _gateway.CloseAllValves();
+                _valvesClosedOnTimeout = true;
+            }
+            _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         }
 
-        // 检查校准中止超时
+        // 检查校准中止超时 - 5秒内无响应则关闭阀门，继续等待
         if ((_waitingForCalibrationStopResponse || _waitingForCalibrationStopInVenting) && DateTime.Now > _stopWaitDeadline)
         {
-            AppendLog("校准Stop等待超时(5s)，中止无效");
-            _waitingForCalibrationStopResponse = false;
-            _waitingForCalibrationStopInVenting = false;
-            SafeInvoke(() =>
+            if (!_valvesClosedOnTimeout)
             {
-                _btnComplete.Text = "校准";
-                _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
-                _btnComplete.Enabled = true;
-            });
+                AppendLog("校准Stop等待超时(5s)，先关闭阀门，继续等待响应...");
+                _gateway.CloseAllValves();
+                _valvesClosedOnTimeout = true;
+            }
+            _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         }
 
-        // 检查循环测试中止超时
+        // 检查循环测试中止超时 - 5秒内无响应则关闭阀门，继续等待
         if (_waitingForCycleTestStopResponse && DateTime.Now > _stopWaitDeadline)
         {
-            AppendLog("循环测试Stop等待超时(5s)，中止无效");
-            _waitingForCycleTestStopResponse = false;
-            ResetCycleTestUI();
+            if (!_valvesClosedOnTimeout)
+            {
+                AppendLog("循环测试Stop等待超时(5s)，先关闭阀门，继续等待响应...");
+                _gateway.CloseAllValves();
+                _valvesClosedOnTimeout = true;
+            }
+            _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         }
 
-        // 检查循环单测中止超时
+        // 检查循环单测中止超时 - 5秒内无响应则关闭阀门，继续等待
         if (_waitingForSingleCycleTestStopResponse && DateTime.Now > _stopWaitDeadline)
         {
-            AppendLog("循环单测Stop等待超时(5s)，中止无效");
-            _waitingForSingleCycleTestStopResponse = false;
-            ResetSingleCycleTestUI();
+            if (!_valvesClosedOnTimeout)
+            {
+                AppendLog("循环单测Stop等待超时(5s)，先关闭阀门，继续等待响应...");
+                _gateway.CloseAllValves();
+                _valvesClosedOnTimeout = true;
+            }
+            _stopWaitDeadline = DateTime.Now.AddMilliseconds(StopWaitTimeoutMs);
         }
 
         // 检查报警状态等待超时
@@ -2019,10 +2097,21 @@ public class MainForm : Form
                 }
                 catch (OperationCanceledException)
                 {
-                    return;
+                    // 取消时检查是否应该退出循环
+                    if (!_isSingleCycleRunning)
+                    {
+                        AppendLog($"循环单测已停止，退出等待");
+                        return;
+                    }
+                    throw;
                 }
 
-                // 继续下一次测试
+                // 继续下一次测试前再次检查状态
+                if (!_isSingleCycleRunning)
+                {
+                    AppendLog($"循环单测已停止，退出等待");
+                    return;
+                }
                 await StartSingleChamberTest(chamberId, token);
                 return;
             }
@@ -2122,13 +2211,133 @@ public class MainForm : Form
     }
 
     /// <summary>
+    /// 手动重置所有操作状态和按钮（用于中止后长时间未收到RGA回告信号的情况）
+    /// </summary>
+    private void ManualReset()
+    {
+        AppendLog("执行手动重置...");
+
+        // 取消所有等待状态
+        _waitingForMeasureResponse = false;
+        _waitingForCalibrationResponse = false;
+        _waitingForDeviceStatusResult = false;
+        _waitingForCalibrationStatusResult = false;
+        _waitingForStopResponse = false;
+        _waitingForStopInVenting = false;
+        _waitingForCalibrationStopResponse = false;
+        _waitingForCalibrationStopInVenting = false;
+        _waitingForCycleTestStopResponse = false;
+        _waitingForSingleCycleTestStopResponse = false;
+        _waitingForAlarmStatusResponse = false;
+        _valvesClosedOnTimeout = false;
+        _alarmTriggeredVenting = false;
+        _isVentingInProgress = false;
+
+        // 取消待执行的动作
+        _pendingPostStatusAction = "";
+
+        // 取消循环测试
+        if (_isCycleTestRunning)
+        {
+            AppendLog("取消循环测试...");
+            _isCycleTestRunning = false;
+            _cycleTestCts?.Cancel();
+            _lblCycleTestStatus.Text = "已停止";
+            _lblCycleTestStatus.ForeColor = Color.Gray;
+        }
+
+        // 取消循环单测
+        if (_isSingleCycleRunning)
+        {
+            AppendLog("取消循环单测...");
+            _isSingleCycleRunning = false;
+            _singleCycleCts?.Cancel();
+            _lblCycleTestStatus.Text = "已停止";
+            _lblCycleTestStatus.ForeColor = Color.Gray;
+        }
+
+        // 取消腔体操作状态
+        _currentOperationType = "";
+        _pendingChamberId = 0;
+        _pendingCommand = "";
+
+        // 关闭所有阀门
+        _gateway.CloseAllValves();
+
+        // 重置腔体状态
+        _gateway.CompleteOperation(_selectedChamber, Models.TestResult.Fail, "手动重置");
+
+        // 执行破空流程
+        ExecuteManualVenting();
+
+        AppendLog("手动重置完成");
+    }
+
+    /// <summary>
+    /// 执行手动破空流程（打开V3V10阀门3秒后关闭）
+    /// </summary>
+    private async void ExecuteManualVenting()
+    {
+        try
+        {
+            AppendLog($"手动破空 - 腔体{_selectedChamber}：打开V3V10阀门");
+            _gateway.OpenV3V10Valves(_selectedChamber);
+
+            await Task.Delay(3000);
+
+            _gateway.CloseValves(_selectedChamber);
+            AppendLog($"手动破空完成 - 腔体{_selectedChamber}：阀门已关闭");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"手动破空异常: {ex.Message}");
+        }
+
+        // 重置按钮状态（在破空完成后）
+        SafeInvoke(() =>
+        {
+            // 测量按钮
+            _btnV2NGAlarm.Text = "测量";
+            _btnV2NGAlarm.BackColor = Color.FromArgb(0, 150, 200);
+            _btnV2NGAlarm.Enabled = true;
+
+            // 校准按钮
+            _btnComplete.Text = "校准";
+            _btnComplete.BackColor = Color.FromArgb(100, 100, 180);
+            _btnComplete.Enabled = true;
+
+            // 查询按钮
+            _btnMeasureStart.Enabled = true;
+
+            // 循环测试按钮
+            _btnCycleTest.Text = "循环测试";
+            _btnCycleTest.BackColor = Color.FromArgb(180, 100, 50);
+            _btnCycleTest.Enabled = true;
+
+            // 循环单测按钮
+            _btnCycleSingleTest.Text = "循环单测";
+            _btnCycleSingleTest.BackColor = Color.FromArgb(50, 150, 50);
+            _btnCycleSingleTest.Enabled = true;
+
+            // 状态标签
+            _lblCycleTestStatus.Text = "已停止";
+            _lblCycleTestStatus.ForeColor = Color.Gray;
+
+            // 恢复其他控件
+            SetCycleTestControlsEnabled(true);
+            _btnConnectCom.Enabled = true;
+            _btnConnect.Enabled = true;
+        });
+    }
+
+    /// <summary>
     /// 设置循环测试相关控件的启用状态
     /// </summary>
     private void SetCycleTestControlsEnabled(bool enabled)
     {
         _btnV2NGAlarm.Enabled = enabled;
         _btnComplete.Enabled = enabled;
-        _btnMeasureStart.Enabled = enabled;
+        // 查询RGA按钮始终可用（允许手动查询打断循环测试的自动轮询）
         _btnCycleTest.Enabled = enabled;
         _btnCycleSingleTest.Enabled = enabled;
         _cmbChamberSelect.Enabled = enabled;
@@ -2283,6 +2492,7 @@ public class MainForm : Form
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() =>
                         {
                             AppendLog($"<< RGA: OK - Stop指令响应，问询RGA状态...");
@@ -2294,6 +2504,7 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() =>
                         {
                             AppendLog($"<< RGA: FAIL - Stop指令失败，关闭阀门并问询状态...");
@@ -2311,6 +2522,7 @@ public class MainForm : Form
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: OK - 循环测试Stop响应，问询RGA状态..."));
                         _pendingPostStatusAction = "CycleTestStop";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
@@ -2319,6 +2531,7 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: FAIL - 循环测试Stop失败，关闭阀门并问询状态..."));
                         _gateway.CloseAllValves();
                         _pendingPostStatusAction = "CycleTestStopFail";
@@ -2333,6 +2546,7 @@ public class MainForm : Form
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: OK - 循环单测Stop响应，问询RGA状态..."));
                         _pendingPostStatusAction = "SingleCycleTestStop";
                         _statusWaitDeadline = DateTime.Now.AddMilliseconds(StatusWaitTimeoutMs);
@@ -2341,6 +2555,7 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: FAIL - 循环单测Stop失败，关闭阀门并问询状态..."));
                         _gateway.CloseAllValves();
                         _pendingPostStatusAction = "SingleCycleTestStopFail";
@@ -2424,6 +2639,7 @@ public class MainForm : Form
                 {
                     if (trimmed.Equals("OK", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: OK - 问询RGA状态..."));
                         if (_waitingForCalibrationStopResponse)
                         {
@@ -2445,6 +2661,7 @@ public class MainForm : Form
                     }
                     else if (trimmed.Equals("FAIL", StringComparison.OrdinalIgnoreCase))
                     {
+                        _valvesClosedOnTimeout = false;
                         SafeInvoke(() => AppendLog($"<< RGA: FAIL - 校准中止，关闭阀门并问询状态..."));
                         _gateway.CloseAllValves();
                         _pendingPostStatusAction = "StopCaliFail";
@@ -2457,6 +2674,7 @@ public class MainForm : Form
                         SafeInvoke(() => AppendLog($"<< RGA: {trimmed}"));
                         _waitingForCalibrationResponse = false;
                         _waitingForCalibrationStatusResult = true;
+                        _valvesClosedOnTimeout = false;
                         // 校准结束，关闭阀门
                         _gateway.StopMeasure(_selectedChamber);
                         _gateway.CloseAllValves();
@@ -2467,6 +2685,7 @@ public class MainForm : Form
 
                 // 解析常规状态数据
                 var dataParts = trimmed.Split(',');
+                // 格式: Status,P3真空度,结果,真空度,失败原因,结束时间
                 if (dataParts.Length >= 6)
                 {
                     var status = dataParts[0].Trim();
@@ -2594,6 +2813,14 @@ public class MainForm : Form
                         _lblTestResult.ForeColor = result.Equals("OK", StringComparison.OrdinalIgnoreCase) ? Color.Lime :
                             (result.Equals("NG", StringComparison.OrdinalIgnoreCase) || result.Equals("Fail", StringComparison.OrdinalIgnoreCase) ? Color.Red : Color.White);
                     });
+
+                    // 手动查询RGA时，清除标志并只显示状态，不触发后续动作
+                    if (_manualStatusQuery)
+                    {
+                        _manualStatusQuery = false;
+                        AppendLog($"<< RGA: 手动查询状态 - {status}");
+                        continue;
+                    }
 
                     // 如果有待发送的 Measure/Cali 命令，且设备已进入 Standby，立即补发（不区分大小写）
                     if (status.Equals("Standby", StringComparison.OrdinalIgnoreCase) && _pendingCommand.Length > 0 && _pendingChamberId > 0)
@@ -2768,7 +2995,7 @@ public class MainForm : Form
     private void UpdateComPorts()
     {
         var availablePorts = _gateway.Hardware.GetAvailablePorts()
-            .Where(p => p.StartsWith("COM") && int.TryParse(p.Substring(3), out var num) && num >= 1 && num <= 7)
+            .Where(p => p.StartsWith("COM") && int.TryParse(p.Substring(3), out var num) && num >= 1 && num <= 20)
             .ToHashSet();
 
         var currentSelection = _cmbComPort.Text;
@@ -2818,7 +3045,7 @@ public class MainForm : Form
         }
 
         // 腔体面板真空度显示（根据选择的腔体显示真空值）
-        double chamberVacuum = _gateway.GetCurrentVacuumValue();
+        double chamberVacuum = _gateway.GetCurrentVacuumValue(_selectedVacuumIndex);
         if (chamberVacuum > 0 && _lblChamberVacuumValues != null)
         {
             int selectedIdx = _selectedChamber - 1;

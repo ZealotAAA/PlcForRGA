@@ -86,6 +86,10 @@ public class GatewayService : IDisposable
     /// 公式：p = 10^((U - (6.143 + offset)) / 1.286)
     /// </summary>
     public double VacuumGaugeVoltageOffset { get; set; }
+    /// <summary>
+    /// 选中的真空值索引（0=P1, 1=P2, 2=P3, 3=P4），由 MainForm 下拉框控制
+    /// </summary>
+    public int SelectedVacuumIndex { get; set; } = 2; // 默认P3
 
     public GatewayService()
     {
@@ -429,22 +433,29 @@ public class GatewayService : IDisposable
         if (status == null) return;
         _lastHardwareStatus = status;
 
-            // P1 真空度换算：电压 → 压力，与 RGA 项目 VacuumGaugePressure 保持一致
-            double voltage = status.P1Voltage;
-            if (voltage <= 0 || double.IsNaN(voltage) || double.IsInfinity(voltage))
-                voltage = 0;
+        // 根据选择的真空值索引获取对应电压并换算为真空度
+        double voltage = SelectedVacuumIndex switch
+        {
+            0 => status.P1Voltage,
+            1 => status.P2Voltage,
+            2 => status.P3Voltage,
+            3 => status.P4Voltage,
+            _ => status.P3Voltage
+        };
+        if (voltage <= 0 || double.IsNaN(voltage) || double.IsInfinity(voltage))
+            voltage = 0;
 
-            double pressure = 0;
-            if (voltage > 0)
-            {
-                // p = 10^((U - c) / 1.286), c = 6.143 + VacuumGaugeVoltageOffset
-                double c = 6.143 + VacuumGaugeVoltageOffset;
-                pressure = Math.Pow(10.0, (voltage - c) / 1.286);
-                if (double.IsNaN(pressure) || double.IsInfinity(pressure))
-                    pressure = 0;
-            }
+        double pressure = 0;
+        if (voltage > 0)
+        {
+            // p = 10^((U - c) / 1.286), c = 6.143 + VacuumGaugeVoltageOffset
+            double c = 6.143 + VacuumGaugeVoltageOffset;
+            pressure = Math.Pow(10.0, (voltage - c) / 1.286);
+            if (double.IsNaN(pressure) || double.IsInfinity(pressure))
+                pressure = 0;
+        }
 
-        // 更新所有腔体的 P1 真空度（硬件只有一套真空规，所有腔体共用）
+        // 更新所有腔体的真空度（硬件只有一套真空规，所有腔体共用）
         foreach (var chamber in _chambers)
         {
             chamber.CurrentVacuum = pressure;
@@ -680,11 +691,18 @@ public class GatewayService : IDisposable
     /// <summary>
     /// 获取当前真空度值（mbar）
     /// </summary>
-    public double GetCurrentVacuumValue()
+    public double GetCurrentVacuumValue(int index = 0)
     {
         if (_lastHardwareStatus == null)
             return 0;
-        return ConvertVoltageToMbar(_lastHardwareStatus.P1Voltage);
+        return index switch
+        {
+            0 => ConvertVoltageToMbar(_lastHardwareStatus.P1Voltage),
+            1 => ConvertVoltageToMbar(_lastHardwareStatus.P2Voltage),
+            2 => ConvertVoltageToMbar(_lastHardwareStatus.P3Voltage),
+            3 => ConvertVoltageToMbar(_lastHardwareStatus.P4Voltage),
+            _ => ConvertVoltageToMbar(_lastHardwareStatus.P1Voltage)
+        };
     }
 
     /// <summary>

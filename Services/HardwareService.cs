@@ -51,8 +51,48 @@ public class HardwareService : IDisposable
             };
 
             _serialPort.Open();
-            _isConnected = true;
 
+            // 验证设备：发送轮询并等待响应
+            var pollCommand = new byte[14];
+            pollCommand[0] = 0xFE;
+            pollCommand[13] = 0xFF;
+
+            _serialPort.Write(pollCommand, 0, pollCommand.Length);
+            Log($"发送设备验证轮询...");
+
+            // 等待响应（最多2秒）
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool gotResponse = false;
+
+            while (sw.ElapsedMilliseconds < 2000)
+            {
+                if (_serialPort.BytesToRead >= 14)
+                {
+                    var response = new byte[14];
+                    _serialPort.Read(response, 0, 14);
+
+                    // 验证是否为有效的RGA响应帧（0xFE...0xFF）
+                    if (response[0] == 0xFE && response[13] == 0xFF)
+                    {
+                        gotResponse = true;
+                        Log($"设备验证成功: {BitConverter.ToString(response).Replace("-", " ")}");
+                        break;
+                    }
+                }
+                Thread.Sleep(10);
+            }
+
+            if (!gotResponse)
+            {
+                Log($"设备验证失败: 未收到有效响应（可能是别的设备或端口被占用）");
+                _serialPort.Close();
+                _serialPort.Dispose();
+                _serialPort = null;
+                _isConnected = false;
+                return false;
+            }
+
+            _isConnected = true;
             Log($"硬件串口已连接: {portName} @ {baudRate}bps");
 
             // 开始读取数据
